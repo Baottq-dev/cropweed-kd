@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "countseg"
+version = "0.1.0"
+description = "Knowledge distillation for crop and weed analysis from UAV imagery (PhenoBench and related datasets)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "pillow>=10.0",
+    "pyyaml>=6.0",
+    "huggingface_hub>=0.30",
+]
+
+[project.optional-dependencies]
+# Official PhenoBench devkit (phenobench-eval); pulls torch, torchvision, torchmetrics.
+# The devkit pins torchmetrics 0.10.3, which imports pkg_resources: removed in setuptools 81.
+eval = ["phenobench[eval]==0.1.0", "setuptools<81"]
+dev = ["pytest>=8.0", "ruff>=0.6", "mypy>=1.10", "marimo>=0.16", "pre-commit>=3.7"]
+
+[project.scripts]
+countseg-convert-phenobench = "countseg.data.convert.phenobench_fiftyone:main"
+countseg-make-splits = "countseg.data.splits:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+src = ["src", "tests"]
+extend-exclude = ["third_party", "notebooks"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "NPY", "RUF"]
+# Vietnamese text in strings and comments is intended.
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "eval: needs the official PhenoBench devkit (pip install countseg[eval])",
+    "localdata: needs the local PhenoBench copy under data/PhenoBench_Raw",
+]

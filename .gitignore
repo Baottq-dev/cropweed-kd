@@ -1,0 +1,41 @@
+# Data: only the manifests are versioned
+data/*
+!data/manifests/
+!data/manifests/**
+
+# Run outputs pulled from Hugging Face
+outputs/
+wheels/
+
+# Secrets
+.env
+.env.*
+*.token
+hf_token*
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+
+# marimo
+__marimo__/
+.marimo/
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Local tool state
+.claude/
