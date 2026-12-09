@@ -1,6 +1,6 @@
 """GPU smoke checks for a fresh molab session.
 
-    python -m countseg.runtime.smoke --out smoke_env.json
+    python -m cropweed_kd.runtime.smoke --out smoke_env.json
 
 Each check is independent and records its own error, so one failure does not hide the
 others. The checks answer the questions the plan leaves open before P1:
@@ -22,7 +22,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from countseg.runtime import run_info
+from cropweed_kd.runtime import run_info
 
 
 def _guard(fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:

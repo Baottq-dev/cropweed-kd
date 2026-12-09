@@ -3,7 +3,7 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "countseg"
+name = "cropweed-kd"
 version = "0.1.0"
 description = "Knowledge distillation for crop and weed analysis from UAV imagery (PhenoBench and related datasets)"
 readme = "README.md"
@@ -22,8 +22,8 @@ eval = ["phenobench[eval]==0.1.0", "setuptools<81"]
 dev = ["pytest>=8.0", "ruff>=0.6", "mypy>=1.10", "marimo>=0.16", "pre-commit>=3.7"]
 
 [project.scripts]
-countseg-convert-phenobench = "countseg.data.convert.phenobench_fiftyone:main"
-countseg-make-splits = "countseg.data.splits:main"
+cropweed-kd-convert-phenobench = "cropweed_kd.data.convert.phenobench_fiftyone:main"
+cropweed-kd-make-splits = "cropweed_kd.data.splits:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -48,6 +48,6 @@ warn_unused_ignores = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-    "eval: needs the official PhenoBench devkit (pip install countseg[eval])",
+    "eval: needs the official PhenoBench devkit (pip install cropweed-kd[eval])",
     "localdata: needs the local PhenoBench copy under data/PhenoBench_Raw",
 ]

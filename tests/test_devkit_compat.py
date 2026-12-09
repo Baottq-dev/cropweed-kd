@@ -14,9 +14,9 @@ from phenobench.evaluation.evaluate_leaf_instance_masks_panoptic import evaluate
 from phenobench.evaluation.evaluate_plant_instance_masks_panoptic import evaluate_plant_instances
 from phenobench.evaluation.evaluate_semantics import evaluate_semantics
 
-from countseg.data import schema
-from countseg.data.convert import phenobench_fiftyone as conv
-from countseg.utils.io import read_png, write_png
+from cropweed_kd.data import schema
+from cropweed_kd.data.convert import phenobench_fiftyone as conv
+from cropweed_kd.utils.io import read_png, write_png
 
 pytestmark = [pytest.mark.eval, pytest.mark.filterwarnings("ignore::UserWarning")]
 

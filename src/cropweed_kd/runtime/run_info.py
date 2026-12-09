@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 PACKAGES = (
-    "countseg",
+    "cropweed-kd",
     "torch",
     "torchvision",
     "numpy",

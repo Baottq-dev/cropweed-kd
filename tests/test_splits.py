@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from countseg.data import splits
+from cropweed_kd.data import splits
 
 MANIFESTS = Path(__file__).resolve().parents[1] / "data" / "manifests"
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image
 
-from countseg.data.manifest import (
+from cropweed_kd.data.manifest import (
     ManifestRow,
     array_digest,
     compare,

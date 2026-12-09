@@ -19,8 +19,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from countseg.data.schema import SemanticClass
-from countseg.utils.io import write_png
+from cropweed_kd.data.schema import SemanticClass
+from cropweed_kd.utils.io import write_png
 
 SIZE = 64
 REPO_ROOT = Path(__file__).resolve().parents[1]

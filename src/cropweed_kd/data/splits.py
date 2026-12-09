@@ -49,7 +49,7 @@ from collections import Counter, defaultdict
 from dataclasses import astuple, dataclass, fields
 from pathlib import Path
 
-from countseg.data import schema
+from cropweed_kd.data import schema
 
 VAL_FRACTION = 0.15
 STRIP_GAP = 10
@@ -146,7 +146,7 @@ def names_from_layout(root: str | os.PathLike) -> dict[str, list[str]]:
 
 
 def names_from_manifest(path: str | os.PathLike) -> dict[str, list[str]]:
-    from countseg.data.manifest import read_manifest
+    from cropweed_kd.data.manifest import read_manifest
 
     out: dict[str, list[str]] = defaultdict(list)
     for row in read_manifest(path):

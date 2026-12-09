@@ -7,10 +7,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from countseg.data import schema
-from countseg.data.convert import phenobench_fiftyone as conv
-from countseg.data.manifest import compare, read_manifest, write_manifest
-from countseg.utils.io import read_png
+from cropweed_kd.data import schema
+from cropweed_kd.data.convert import phenobench_fiftyone as conv
+from cropweed_kd.data.manifest import compare, read_manifest, write_manifest
+from cropweed_kd.utils.io import read_png
 
 from .conftest import LOCAL_PHENOBENCH, build_export
 

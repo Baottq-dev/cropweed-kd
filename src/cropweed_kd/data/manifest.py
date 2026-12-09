@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from countseg.utils.io import read_png
+from cropweed_kd.utils.io import read_png
 
 
 @dataclass(frozen=True, order=True)

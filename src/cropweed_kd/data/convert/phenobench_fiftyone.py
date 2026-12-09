@@ -47,9 +47,9 @@ from typing import Any
 
 import numpy as np
 
-from countseg.data import schema
-from countseg.data.manifest import ManifestRow, compare, read_manifest, row_for_array, write_manifest
-from countseg.utils.io import read_png, write_png
+from cropweed_kd.data import schema
+from cropweed_kd.data.manifest import ManifestRow, compare, read_manifest, row_for_array, write_manifest
+from cropweed_kd.utils.io import read_png, write_png
 
 HF_REPO_ID = "Voxel51/PhenoBench_Raw"
 PINNED_REVISION = "a0d588138e85880fff26054c0180f537d7c8f947"
@@ -276,7 +276,7 @@ def _write_meta(dst_root: Path, report: ConversionReport) -> None:
     meta = {
         "dataset": "phenobench",
         "source": {"hf_repo_id": HF_REPO_ID, "revision": PINNED_REVISION},
-        "converter": "countseg.data.convert.phenobench_fiftyone",
+        "converter": "cropweed_kd.data.convert.phenobench_fiftyone",
         "gsd_mm": GSD_MM,
         "semantic_classes": {c.value: c.name.lower() for c in schema.SemanticClass},
         "license_note": "CC BY-SA 4.0 on the Hugging Face card and phenobench.org; CC BY-NC-SA in the "

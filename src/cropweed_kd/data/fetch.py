@@ -4,9 +4,9 @@ Used at the start of every molab session: the dataset is never stored in our own
 Face repos (0 GB of quota), so each session rebuilds it and must prove it got the same
 pixels as the committed manifest. Any difference stops the run.
 
-    python -m countseg.data.fetch --work /root/countseg_work/data \
+    python -m cropweed_kd.data.fetch --work /root/cropweed_kd_work/data \
         --manifest data/manifests/phenobench.csv --splits data/manifests/phenobench_splits.csv \
-        --report /root/countseg_work/fetch_report.json
+        --report /root/cropweed_kd_work/fetch_report.json
 """
 
 from __future__ import annotations
@@ -19,9 +19,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from countseg.data import splits as splits_mod
-from countseg.data.convert import phenobench_fiftyone as conv
-from countseg.data.manifest import compare, read_manifest
+from cropweed_kd.data import splits as splits_mod
+from cropweed_kd.data.convert import phenobench_fiftyone as conv
+from cropweed_kd.data.manifest import compare, read_manifest
 
 # Only what the converter reads. The export also has README.md, fiftyone.yml, metadata.json.
 ALLOW_PATTERNS = ["samples.json", "data/*", "fields/ground_truth_semantic/*"]
