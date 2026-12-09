@@ -13,11 +13,13 @@ Why whole captures. A training file name is ``MM-DD_NNNNN_PXXXXXXX.png``: flight
 index and the full-resolution capture it was cut from. Tiles of one capture overlap by 50%,
 so a capture is the smallest unit that can be held out without sharing pixels with its
 own tiles. Neighbouring captures still overlap on the ground (75% forward and 50% side
-overlap during the flight), and the export carries no geo-reference to measure it.
-Instance ids cannot measure it either: they are not unique across images (some ids are a
-crop in one image and a weed in another on the same date, and hundreds of ids occur in
-both official train and val, whose crop rows are disjoint). The internal split therefore
-reduces leakage but cannot remove it, which is why it is only used for selection.
+overlap during the flight), and the export carries no geo-reference. Instance ids measure
+the overlap only in part: they are reused across splits, and on 2020-05-15 even within a
+split (80 training ids are a crop in one image and a weed in another). On 2020-05-26 and
+2020-06-05 the ids are consistent within a split, and by that measure 83-87% of the
+held-out plants also appear in other training captures of the same date. The internal
+split therefore reduces leakage but is far from independent, which is why it is only used
+for selection and never for reported numbers (ADR-0004).
 
 Rule, applied per flight date so that each growth stage is represented:
 
