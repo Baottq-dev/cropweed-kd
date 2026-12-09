@@ -3,6 +3,9 @@ data/*
 !data/manifests/
 !data/manifests/**
 
+# Research notes, plans and ADRs stay local
+docs/
+
 # Run outputs pulled from Hugging Face
 outputs/
 wheels/

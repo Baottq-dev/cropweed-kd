@@ -2,10 +2,6 @@
 
 Knowledge distillation cho phân tích cây trồng – cỏ dại từ ảnh UAV, thí nghiệm chính trên PhenoBench và tổng quát hóa sang GrowliFlower, WeedsGalore, SB20, WeedMap.
 
-- Đề xuất nghiên cứu: [`docs/kd-proposal/`](docs/kd-proposal/de-xuat-kd-phenobench.md)
-- Kế hoạch code: [`docs/code-plan/ke-hoach-code.md`](docs/code-plan/ke-hoach-code.md), thiết kế resume: [`docs/code-plan/thiet-ke-resume.md`](docs/code-plan/thiet-ke-resume.md)
-- Quyết định thiết kế: [`docs/decisions/`](docs/decisions/)
-
 ## Phân vai máy
 
 - **Laptop:** viết code, chạy test trên CPU, phân tích kết quả.
@@ -31,7 +27,7 @@ countseg-convert-phenobench --src data/PhenoBench_Raw --dst data/processed/pheno
 
 Lần chạy sau dùng `--verify data/manifests/phenobench.csv` để kiểm tra từng file khớp manifest. Manifest băm nội dung pixel, không băm byte của file PNG, nên kết quả giống nhau giữa laptop và molab dù phiên bản zlib khác nhau.
 
-Các tập con (train, val nội bộ, val chính thức, test) đã chốt trong `data/manifests/phenobench_splits.csv`, luật chọn ở [ADR-0004](docs/decisions/0004-chia-tap-phenobench.md). Kiểm lại:
+Các tập con (train, val nội bộ, val chính thức, test) đã chốt trong `data/manifests/phenobench_splits.csv`, luật chọn mô tả ở docstring của `src/countseg/data/splits.py`. Kiểm lại:
 
 ```bash
 countseg-make-splits --manifest data/manifests/phenobench.csv --out data/manifests/phenobench_splits.csv --check
