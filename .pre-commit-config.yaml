@@ -1,0 +1,26 @@
+# Local hooks only: they use the tools of the active environment (pip install -e ".[dev]"),
+# so installing the hooks needs no network access.
+#   pre-commit install
+repos:
+  - repo: local
+    hooks:
+      - id: no-secrets
+        name: block access tokens and secrets files
+        entry: python scripts/check_secrets.py
+        language: system
+        types: [file]
+      - id: ruff-check
+        name: ruff check
+        entry: ruff check --force-exclude
+        language: system
+        types: [python]
+      - id: ruff-format
+        name: ruff format
+        entry: ruff format --check --force-exclude
+        language: system
+        types: [python]
+      - id: large-files
+        name: block files over 5 MB
+        entry: python -c "import os,sys; big=[f for f in sys.argv[1:] if os.path.getsize(f) > 5*2**20]; print(*big, sep='\n'); sys.exit(bool(big))"
+        language: system
+        types: [file]
