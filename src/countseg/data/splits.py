@@ -2,12 +2,16 @@
 
 Four subsets, fixed once and committed as ``data/manifests/phenobench_splits.csv``:
 
-- ``train``: official train minus the internal validation captures. Every model is fit on it.
-- ``val_internal``: whole captures taken from official train. Used for checkpoint and
-  hyperparameter selection only.
-- ``val``: the official validation split. Used as the test set for every reported number,
-  because the official test labels are hidden. Never used for selection.
-- ``test``: the official test split, unlabeled.
+- ``train``: official train minus the internal validation captures.
+- ``val_internal``: whole captures taken from official train.
+- ``val``: the official validation split.
+- ``test``: the official test split, unlabeled; scored by the PhenoBench evaluation server.
+
+How they are used. The main protocol fits every model on the full official train split
+(``train`` plus ``val_internal``, 1,407 images), tunes hyperparameters and selects
+checkpoints on ``val``, and reports on ``test`` through the PhenoBench server on Codabench.
+The ``train``/``val_internal`` cut is the fallback if the server stops accepting
+submissions: ``val`` then becomes the reporting set and selection moves to ``val_internal``.
 
 Why whole captures. A training file name is ``MM-DD_NNNNN_PXXXXXXX.png``: flight date, tile
 index and the full-resolution capture it was cut from. Tiles of one capture overlap by 50%,
@@ -18,8 +22,8 @@ the overlap only in part: they are reused across splits, and on 2020-05-15 even 
 split (80 training ids are a crop in one image and a weed in another). On 2020-05-26 and
 2020-06-05 the ids are consistent within a split, and by that measure 83-87% of the
 held-out plants also appear in other training captures of the same date. The internal
-split therefore reduces leakage but is far from independent, which is why it is only used
-for selection and never for reported numbers (ADR-0004).
+split therefore reduces leakage but is far from independent, which is why it is never used
+for reported numbers.
 
 Rule, applied per flight date so that each growth stage is represented:
 
