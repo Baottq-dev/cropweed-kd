@@ -37,7 +37,13 @@ def ctx(tmp_path, user=None, root=ROOT):
 
 
 def test_registry():
-    assert set(tasks.TASKS) == {"smoke", "build_wheels", "check_wheels", "mask2former_probe"}
+    assert set(tasks.TASKS) == {
+        "smoke",
+        "build_wheels",
+        "check_wheels",
+        "mask2former_probe",
+        "mask2former_recipe",
+    }
     assert all(t.help for t in tasks.TASKS.values())
     assert tasks.TASKS["build_wheels"].extras == ("build", "cuda13")
     assert tasks.TASKS["check_wheels"].needs_hf
@@ -91,6 +97,60 @@ def test_mask2former_probe_installs_wheels_fetches_data_then_probes(tmp_path):
     assert {p.name for p in tasks._mask2former_probe_keep(c)} == {"log.txt", "config.yaml", "metrics.json"}
     with pytest.raises(TaskError):
         tasks._mask2former_probe(ctx(tmp_path))
+
+
+def test_mask2former_recipe_trains_three_seeds_and_keeps_only_results(tmp_path, monkeypatch):
+    monkeypatch.setattr(tasks, "_committed", lambda root, path: True)
+    c = ctx(tmp_path, user="someone")
+    steps = tasks._mask2former_recipe(c)
+    assert [s.name for s in steps] == ["pull", "install", "phenobench", "seed0", "seed1", "seed2"]
+    for seed, step in zip((0, 1, 2), steps[3:], strict=True):
+        args = step.args
+        assert args[:2] == ["mask2former", "train"]
+        assert args[args.index("--seed") + 1] == str(seed)
+        assert args[args.index("--schedule") + 1] == "1" and args[args.index("--lr-scale") + 1] == "1"
+        assert c.run_dir not in Path(args[args.index("--out") + 1]).parents
+    kept = tasks._mask2former_recipe_keep(c)
+    assert len(kept) == 15
+    assert all(not name.endswith(".pth") for _, name in kept)
+
+
+def test_mask2former_recipe_refuses_before_the_tuning_file_is_committed(tmp_path, monkeypatch):
+    monkeypatch.setattr(tasks, "_committed", lambda root, path: False)
+    with pytest.raises(TaskError, match="ADR-0005"):
+        tasks._mask2former_recipe(ctx(tmp_path, user="someone"))
+
+
+def test_committed_means_tracked_and_unchanged(tmp_path):
+    import subprocess
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start")
+    f = tmp_path / "configs" / "tuning" / "m.yaml"
+    f.parent.mkdir(parents=True)
+    f.write_text("a: 1\n")
+    rel = Path("configs/tuning/m.yaml")
+    assert not tasks._committed(tmp_path, rel)  # untracked
+    git("add", rel.as_posix())
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "tuning")
+    assert tasks._committed(tmp_path, rel)
+    f.write_text("a: 2\n")
+    assert not tasks._committed(tmp_path, rel)  # changed after the commit
+
+
+def test_keep_copies_files_into_named_subfolders(tmp_path):
+    src = tmp_path / "out" / "seed0"
+    src.mkdir(parents=True)
+    (src / "summary.json").write_text("{}")
+    run_dir = tmp_path / "run"
+    kept = tasks._keep(
+        [(src / "summary.json", "seed0/summary.json"), (src / "missing.json", "seed0/x")], run_dir
+    )
+    assert kept == ["seed0/summary.json"]
+    assert (run_dir / "seed0" / "summary.json").read_text() == "{}"
 
 
 def test_mask2former_command_line_accepts_the_task_arguments(tmp_path, monkeypatch):
