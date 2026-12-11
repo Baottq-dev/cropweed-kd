@@ -20,6 +20,10 @@ COMMANDS: dict[str, tuple[str, str]] = {
         "download, convert and verify PhenoBench against the manifest",
     ),
     "smoke": ("cropweed_kd.runtime.smoke", "GPU smoke checks (bf16, torch.compile, SDPA)"),
+    "evaluate": (
+        "cropweed_kd.eval.panoptic",
+        "PhenoBench metrics of a prediction folder, like phenobench-eval",
+    ),
     "wheels": ("cropweed_kd.runtime.wheels", "build, store, install and check the compiled extensions"),
     "task": ("cropweed_kd.runtime.tasks", "run a named job end to end and upload its report"),
 }
