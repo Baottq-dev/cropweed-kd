@@ -7,7 +7,7 @@ Knowledge distillation cho phân tích cây trồng – cỏ dại từ ảnh UA
 - `src/cropweed_kd/`: package. Mọi logic nằm ở đây, có test, và được dùng qua lệnh `cropweed-kd`.
 - `tests/`: test chạy trên CPU.
 - `data/manifests/`: manifest sha256 của PhenoBench và các tập con đã chốt.
-- `notebooks/molab/cropweed_kd.py`: notebook mỏng để chạy package trên molab. Notebook không chứa logic riêng.
+- `notebooks/molab/cropweed_kd.py`: notebook mỏng để chạy package trên molab. Notebook không chứa logic riêng: nó chỉ cài package rồi gọi `cropweed-kd task`.
 
 ## Cài đặt
 
@@ -29,6 +29,7 @@ pytest
 | `fetch-phenobench` | Tải PhenoBench ở revision đã ghim, chuyển đổi, so với manifest |
 | `smoke` | Kiểm tra GPU: bf16, TF32, `torch.compile`, SDPA |
 | `wheels` | Build, lưu, cài và kiểm tra extension biên dịch (detectron2, MSDeformAttn) |
+| `task` | Chạy trọn một việc có tên (chuỗi lệnh ở trên), ghi một báo cáo gộp và đẩy lên HF |
 
 ## Dữ liệu PhenoBench
 
@@ -73,13 +74,38 @@ cropweed-kd wheels build --out wheels/
   cropweed-kd wheels install wheels/      # kiểm sha256, cài, chạy lại phép kiểm tra
   ```
 
+## Chạy theo việc: `cropweed-kd task`
+
+Một việc là một chuỗi lệnh cố định, kèm các gói phụ nó cần. Danh sách đầy đủ xem bằng `cropweed-kd task --help`.
+
+| Việc | Làm gì |
+|---|---|
+| `smoke` | Kiểm tra GPU; tải PhenoBench và so với manifest |
+| `build_wheels` | Build detectron2 và MSDeformAttn, kiểm tra, đẩy lên `<hf-user>/cropweed-kd-data` |
+| `check_wheels` | Tải wheel từ `<hf-user>/cropweed-kd-data`, kiểm sha256, cài, kiểm tra |
+
+```bash
+cropweed-kd task build_wheels --work /data/work --hf-user <hf-user> --install-extras
+```
+
+Mỗi lần chạy tạo một thư mục `<work>/runs/<việc>/<giờ UTC>/`, gồm:
+
+- báo cáo JSON của từng lệnh;
+- `task.log`, chứa toàn bộ output;
+- `report.json`, gộp tất cả, kèm commit, phiên bản gói và thời gian.
+
+Thư mục này được đẩy lên dataset `<hf-user>/cropweed-kd-results`, tại `<việc>/<giờ UTC>/`, kể cả khi việc lỗi. Không có tài khoản HF thì việc vẫn chạy, chỉ không đẩy gì. `--install-extras` cài các gói phụ của việc vào môi trường đang chạy, và chỉ dùng được khi đã cài bằng `pip install -e`.
+
 ## Trên molab
 
-1. Mở `notebooks/molab/cropweed_kd.py` trên molab, bật GPU, thêm `HF_TOKEN` vào Secrets.
-2. Đặt `TASK` ở ô cấu hình:
-   - `smoke`: kiểm tra GPU; dựng PhenoBench và so với manifest;
-   - `build_wheels`: build hai extension, kiểm tra, đẩy lên `<hf-user>/cropweed-kd-data`;
-   - `check_wheels`: tải wheel về, kiểm sha256, cài, kiểm tra.
-3. Chạy ô "Bước 1" (hoặc Run all). Các ô chạy lần lượt từ trên xuống, ô sau tự chạy khi ô trước xong.
+Notebook `notebooks/molab/cropweed_kd.py` chỉ cần tải lên molab một lần. Ô cấu hình đã điền sẵn `HF_USER`; thường chỉ phải đổi `TASK`.
 
-Mỗi lần chạy, notebook lấy code mới nhất từ GitHub, nên khi code đổi thì không phải tải lại notebook. Báo cáo và log được đẩy lên `<hf-user>/cropweed-kd-results`, trong thư mục `molab/<TASK>/`.
+1. Mở notebook trên molab, bật GPU, thêm `HF_TOKEN` vào Secrets.
+2. Đặt `TASK`, ví dụ `build_wheels`.
+3. Chạy ô "Bước 1" (hoặc Run all). Các ô chạy lần lượt từ trên xuống:
+   - Bước 0: xem máy.
+   - Bước 1: lấy code mới nhất từ GitHub, tạo venv, cài torch và package.
+   - Bước 2: chạy `cropweed-kd task <TASK>`, hiện đuôi log trong lúc chạy.
+   - Bước 3: hiện báo cáo và nơi đã đẩy lên HF.
+
+Muốn thêm hay sửa việc thì sửa `src/cropweed_kd/runtime/tasks.py` rồi push. Notebook giữ nguyên.
