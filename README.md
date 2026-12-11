@@ -7,7 +7,6 @@ Knowledge distillation cho phân tích cây trồng – cỏ dại từ ảnh UA
 - `src/cropweed_kd/`: package. Mọi logic nằm ở đây, có test, và được dùng qua lệnh `cropweed-kd`.
 - `tests/`: test chạy trên CPU.
 - `data/manifests/`: manifest sha256 của PhenoBench và các tập con đã chốt.
-- `notebooks/molab/cropweed_kd.py`: notebook mỏng để chạy package trên molab. Notebook không chứa logic riêng: nó chỉ cài package rồi gọi `cropweed-kd task`.
 
 ## Cài đặt
 
@@ -98,7 +97,7 @@ Thư mục này được đẩy lên dataset `<hf-user>/cropweed-kd-results`, t�
 
 ## Trên molab
 
-Notebook `notebooks/molab/cropweed_kd.py` chỉ cần tải lên molab một lần. Ô cấu hình đã điền sẵn `HF_USER`; thường chỉ phải đổi `TASK`.
+Notebook molab không nằm trong repo. Nó là lớp mỏng, không chứa logic riêng: chỉ cài package rồi gọi `cropweed-kd task`, nên chỉ cần tải lên molab một lần. Ô cấu hình có `HF_USER` và `TASK`; thường chỉ phải đổi `TASK`.
 
 1. Mở notebook trên molab, bật GPU, thêm `HF_TOKEN` vào Secrets.
 2. Đặt `TASK`, ví dụ `build_wheels`.

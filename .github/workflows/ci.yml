@@ -25,7 +25,5 @@ jobs:
           ruff format --check .
       - name: Types
         run: mypy src
-      - name: Notebooks
-        run: marimo check notebooks/molab
       - name: Tests
         run: pytest -m "not localdata"
