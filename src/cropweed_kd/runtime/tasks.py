@@ -77,11 +77,7 @@ class Step:
     report: Path | None = None
 
 
-Kept = Path | tuple[Path, str]
-"""A file or folder to keep: copied as ``<run>/<name>``, or as ``<run>/<given relative path>``."""
-
-
-def _no_files(ctx: Context) -> list[Kept]:
+def _no_files(ctx: Context) -> list[Path]:
     return []
 
 
@@ -93,7 +89,7 @@ class Task:
     extras: tuple[str, ...] = ()
     needs_hf: bool = False
     stop_on_failure: bool = True
-    keep: Callable[[Context], list[Kept]] = field(default=_no_files)
+    keep: Callable[[Context], list[Path]] = field(default=_no_files)
     """Files or folders copied into the run folder at the end, whatever the outcome."""
 
 
@@ -149,7 +145,7 @@ def _build_wheels(ctx: Context) -> list[Step]:
     return steps
 
 
-def _build_wheels_keep(ctx: Context) -> list[Kept]:
+def _build_wheels_keep(ctx: Context) -> list[Path]:
     return [ctx.work / "wheels" / "logs", ctx.work / "wheels" / "build_info.json"]
 
 
@@ -171,50 +167,36 @@ def _mask2former_probe(ctx: Context) -> list[Step]:
     ]
 
 
-MASK2FORMER_TUNING = Path("configs") / "tuning" / "mask2former_r50.yaml"
-RECIPE_SEEDS = (0, 1, 2)
-RECIPE_BUDGET_HOURS = 3.5  # per seed; the probe forecast 1.55 h for the 1x schedule
+MASK2FORMER_SEEDS = (0, 1, 2)
 
 
-def _committed(root: Path, path: Path) -> bool:
-    """True when ``path`` is tracked and identical to the committed version."""
-    tracked = subprocess.run(
-        ["git", "ls-files", "--error-unmatch", "--", path.as_posix()], cwd=root, capture_output=True
-    )
-    if tracked.returncode != 0:
-        return False
-    clean = subprocess.run(["git", "diff", "--quiet", "HEAD", "--", path.as_posix()], cwd=root)
-    return clean.returncode == 0
+def _mask2former_run_dir(ctx: Context) -> Path:
+    return ctx.work / "mask2former" / "r50" / ctx.run_dir.name
 
 
-def _mask2former_recipe_dir(ctx: Context) -> Path:
-    return ctx.work / "mask2former" / "recipe" / ctx.run_dir.name
+def _mask2former_seed(seed: int) -> Callable[[Context], list[Step]]:
+    """One seed of Mask2Former R50 at 1 mm/px: the authors' recipe, the PhenoBench schedule."""
 
-
-def _mask2former_recipe(ctx: Context) -> list[Step]:
-    """The recipe configuration with three seeds: the seed spread of ADR-0005, rule 4."""
-    if ctx.root is None or not _committed(ctx.root, MASK2FORMER_TUNING):
-        raise TaskError(
-            f"{MASK2FORMER_TUNING.as_posix()} must be committed before the first tuning run (ADR-0005)"
-        )
-    steps = [*_wheels_from_hub(ctx, "mask2former_recipe"), _phenobench(ctx)]
-    for seed in RECIPE_SEEDS:
-        out = _mask2former_recipe_dir(ctx) / f"seed{seed}"
+    def steps(ctx: Context) -> list[Step]:
+        out = _mask2former_run_dir(ctx)
         train = ["mask2former", "train", "--data", str(_phenobench_root(ctx)), "--out", str(out)]
-        train += ["--seed", str(seed), "--schedule", "1", "--lr-scale", "1"]
-        train += ["--budget-hours", str(RECIPE_BUDGET_HOURS)]
-        steps.append(_reporting(ctx, f"seed{seed}", train, f"seed{seed}.json"))
+        train += ["--seed", str(seed)]
+        return [
+            *_wheels_from_hub(ctx, f"mask2former_r50_seed{seed}"),
+            _phenobench(ctx),
+            _reporting(ctx, "train", train, "train.json"),
+        ]
+
     return steps
 
 
-def _mask2former_recipe_keep(ctx: Context) -> list[Kept]:
-    # Results and logs of every seed; checkpoints, labels and prediction PNGs stay on the local disk.
-    files = ("summary.json", "per_image.parquet", "metrics.json", "log.txt", "config.yaml")
-    base = _mask2former_recipe_dir(ctx)
-    return [(base / f"seed{s}" / f, f"seed{s}/{f}") for s in RECIPE_SEEDS for f in files]
+def _mask2former_keep(ctx: Context) -> list[Path]:
+    # Results and logs; checkpoints, labels and prediction PNGs stay on the local disk.
+    out = _mask2former_run_dir(ctx)
+    return [out / f for f in ("summary.json", "per_image.parquet", "metrics.json", "log.txt", "config.yaml")]
 
 
-def _mask2former_probe_keep(ctx: Context) -> list[Kept]:
+def _mask2former_probe_keep(ctx: Context) -> list[Path]:
     # Logs and configuration only; the checkpoint and labels stay on the local disk.
     out = _mask2former_probe_dir(ctx)
     return [out / "log.txt", out / "config.yaml", out / "metrics.json"]
@@ -252,14 +234,18 @@ TASKS: dict[str, Task] = {
             needs_hf=True,
             keep=_mask2former_probe_keep,
         ),
-        Task(
-            "mask2former_recipe",
-            "Mask2Former R50 on PhenoBench, the recipe configuration (1x schedule, recipe LR) "
-            "with seeds 0, 1, 2; each scored on val and checked against the devkit",
-            _mask2former_recipe,
-            extras=("eval", "d2"),
-            needs_hf=True,
-            keep=_mask2former_recipe_keep,
+        *(
+            Task(
+                f"mask2former_r50_seed{seed}",
+                f"Mask2Former R50 at 1 mm/px, seed {seed}: the authors' recipe with the PhenoBench "
+                "schedule (25,000 iterations at batch 16, about 8 h); best checkpoint scored on val "
+                "and checked against the devkit",
+                _mask2former_seed(seed),
+                extras=("eval", "d2"),
+                needs_hf=True,
+                keep=_mask2former_keep,
+            )
+            for seed in MASK2FORMER_SEEDS
         ),
     )
 }
@@ -326,19 +312,16 @@ def _stream(cmd: list[str], log: IO[str]) -> tuple[int, float]:
     return proc.returncode, round(time.time() - start, 1)
 
 
-def _keep(paths: list[Kept], run_dir: Path) -> list[str]:
+def _keep(paths: list[Path], run_dir: Path) -> list[str]:
     kept = []
-    for entry in paths:
-        path, name = entry if isinstance(entry, tuple) else (entry, entry.name)
-        dest = run_dir / name
+    for path in paths:
         if path.is_dir():
-            shutil.copytree(path, dest, dirs_exist_ok=True)
+            shutil.copytree(path, run_dir / path.name, dirs_exist_ok=True)
         elif path.is_file():
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, dest)
+            shutil.copy2(path, run_dir / path.name)
         else:
             continue
-        kept.append(Path(name).as_posix())
+        kept.append(path.name)
     return kept
 
 
