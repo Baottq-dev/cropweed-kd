@@ -62,7 +62,7 @@ cropweed-kd wheels build --out wheels/
 - **Kiểm tra sau build:**
   - MSDeformAttn CUDA so với `ms_deform_attn_core_pytorch` của repo gốc, cả kết quả lẫn gradient, sai số dưới 1e-4 ở fp32;
   - các op rotated mà detectron2 tự biên dịch (box IoU, NMS, ROIAlign) cho kết quả trên GPU giống trên CPU;
-  - chạy `ops/test.py` gốc của Mask2Former. Trên GPU Blackwell (sm_120), phép kiểm gradient ở D=2048 lỗi `too many resources requested for launch`: kernel backward dùng cho số kênh mỗi head là bội của 1024 (trên 1024) không chạy được với 1024 thread mỗi block. Mask2Former, OneFormer và MaskDINO dùng 32 kênh mỗi head nên không đi qua nhánh này. Lỗi này được chấp nhận và ghi vào `build_info.json`, mã gốc giữ nguyên. Mọi phép kiểm khác của `test.py` vẫn phải đạt, kể cả D=3096: `test.py` dừng ở D=2048 nên phép này được chạy riêng bằng chính hàm của `test.py`.
+  - chạy `ops/test.py` gốc của Mask2Former. Trên GPU Blackwell (sm_120), phép kiểm gradient ở D=2048 lỗi `too many resources requested for launch`: kernel backward dùng cho số kênh mỗi head là bội của 1024 (trên 1024) không chạy được với 1024 thread mỗi block. Mask2Former, OneFormer và MaskDINO dùng 32 kênh mỗi head nên không đi qua nhánh này. Lỗi này được chấp nhận và ghi vào `build_info.json`, mã gốc giữ nguyên. Mọi phép kiểm khác của `test.py` vẫn phải đạt. Riêng D=3096: `test.py` dừng ở D=2048 nên phép này được chạy riêng bằng chính hàm của `test.py`. Trên GPU 95 GiB nó hết bộ nhớ: gradcheck dựng các ma trận Jacobian dày ở float64, mỗi ma trận 17,14 GiB, tổng cộng khoảng 103 GiB. Vì vậy nó được ghi là "không chạy được", không phải "đạt". Với D=3096, op dùng đúng các kernel đã qua kiểm ở D=1025.
 
   Kết quả ghi trong `wheels/build_info.json`, kèm sha256 từng wheel.
 - **Lưu và cài lại:**
