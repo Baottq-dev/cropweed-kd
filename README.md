@@ -143,6 +143,7 @@ Một việc là một chuỗi lệnh cố định, kèm các gói phụ nó c�
 | `build_wheels` | Build detectron2 và MSDeformAttn, kiểm tra, đẩy lên `<hf-user>/cropweed-kd-data` |
 | `check_wheels` | Tải wheel từ `<hf-user>/cropweed-kd-data`, kiểm sha256, cài, kiểm tra |
 | `mask2former_probe` | Cài wheel, tải PhenoBench, chạy `mask2former probe`. Checkpoint ở lại đĩa của máy, chỉ đẩy log và báo cáo |
+| `mask2former_recipe` | Cấu hình gốc của Mask2Former R50 (lịch 1×, LR gốc) với seed 0, 1, 2, theo ADR-0005 mục 4. Chỉ chạy khi `configs/tuning/mask2former_r50.yaml` đã được commit. Đẩy `summary.json`, `per_image.parquet` và log của từng seed |
 
 ```bash
 cropweed-kd task build_wheels --work /data/work --hf-user <hf-user> --install-extras
