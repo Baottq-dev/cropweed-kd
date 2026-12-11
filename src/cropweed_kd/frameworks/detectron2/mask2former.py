@@ -352,6 +352,7 @@ def train(settings: Settings) -> dict[str, Any]:
         "model": "mask2former_r50",
         "settings": {k: str(v) if isinstance(v, Path) else v for k, v in asdict(settings).items()},
         "recipe": {"config": R50_PANOPTIC_CONFIG.as_posix(), "mask2former_commit": run_info.git_info(source)},
+        "machine": run_info.torch_info(),
         "data": data,
         "solver": {
             "ims_per_batch": cfg.SOLVER.IMS_PER_BATCH,
