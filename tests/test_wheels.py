@@ -193,3 +193,32 @@ def test_fetch_source_checks_out_the_exact_commit_clean(tmp_path):
     wheels.fetch_source(source, dest)  # a second run resets local changes and build output
     assert (dest / "f.txt").read_text() == "v1\n"
     assert not (dest / "build").exists()
+
+
+FAKE_UPSTREAM_TEST = """
+import sys
+print("* True check_forward_equal_with_pytorch_double: max_abs_err 8.67e-19 max_rel_err 1.98e-16")
+print("* True check_gradient_numerical(D=1025)")
+print("error in ms_deformable_col2im_cuda: too many resources requested for launch")
+print("error in ms_deformable_col2im_cuda: too many resources requested for launch")
+sys.exit(1)
+"""
+
+
+def test_upstream_test_keeps_the_cuda_error_lines(tmp_path):
+    (tmp_path / "test.py").write_text(FAKE_UPSTREAM_TEST)
+    result = wheels.run_upstream_test(tmp_path)
+    assert result["ok"] is False
+    assert result["returncode"] == 1
+    assert len(result["lines"]) == 2
+    assert result["cuda_errors"] == [
+        "error in ms_deformable_col2im_cuda: too many resources requested for launch"
+    ]
+    assert "D=1025" in result["stdout_tail"]
+
+
+def test_upstream_test_passes_only_with_every_line_true(tmp_path):
+    lines = "\n".join(f"print('* True check_{i}')" for i in range(wheels.UPSTREAM_TEST_LINES))
+    (tmp_path / "test.py").write_text(lines + "\n")
+    result = wheels.run_upstream_test(tmp_path)
+    assert result["ok"] is True and result["cuda_errors"] == []

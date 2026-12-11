@@ -366,17 +366,28 @@ def _run_checks(msda_ops: Path, report: Path) -> dict[str, Any]:
 
 
 def run_upstream_test(msda_ops: Path, timeout: int = 3600) -> dict[str, Any]:
-    """Run Mask2Former's own ``ops/test.py`` and parse its ``* True/False name`` lines."""
+    """Run Mask2Former's own ``ops/test.py`` and keep its output.
+
+    Besides the ``* True/False name`` result lines, the CUDA code reports a failed kernel launch
+    only with ``printf("error in ms_deformable_...: ...")`` on stdout and carries on, so those
+    lines are collected as ``cuda_errors`` and the whole stdout is kept as well.
+    """
     result = subprocess.run(
         [sys.executable, "test.py"], cwd=msda_ops, capture_output=True, text=True, timeout=timeout
     )
     lines = [m.groups() for m in re.finditer(r"^\* (True|False) (.+)$", result.stdout, re.MULTILINE)]
     passed = [name for flag, name in lines if flag == "True"]
+    cuda_errors = re.findall(r"^error in ms_deformable_\w+: .*$", result.stdout, re.MULTILINE)
     return {
-        "ok": result.returncode == 0 and len(lines) == UPSTREAM_TEST_LINES and len(passed) == len(lines),
+        "ok": result.returncode == 0
+        and len(lines) == UPSTREAM_TEST_LINES
+        and len(passed) == len(lines)
+        and not cuda_errors,
         "returncode": result.returncode,
         "lines": [f"* {flag} {name}" for flag, name in lines],
-        "stderr_tail": result.stderr[-2000:],
+        "cuda_errors": sorted(set(cuda_errors)),
+        "stdout_tail": result.stdout[-6000:],
+        "stderr_tail": result.stderr[-3000:],
     }
 
 
