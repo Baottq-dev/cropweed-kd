@@ -195,30 +195,83 @@ def test_fetch_source_checks_out_the_exact_commit_clean(tmp_path):
     assert not (dest / "build").exists()
 
 
-FAKE_UPSTREAM_TEST = """
+UPSTREAM_TEST_TEMPLATE = """
 import sys
-print("* True check_forward_equal_with_pytorch_double: max_abs_err 8.67e-19 max_rel_err 1.98e-16")
-print("* True check_gradient_numerical(D=1025)")
-print("error in ms_deformable_col2im_cuda: too many resources requested for launch")
-print("error in ms_deformable_col2im_cuda: too many resources requested for launch")
-sys.exit(1)
+
+
+class GradcheckError(RuntimeError):
+    pass
+
+
+def check_gradient_numerical(channels=4, grad_value=True, grad_sampling_loc=True, grad_attn_weight=True):
+    if channels in BROKEN:
+        for _ in range(3):
+            print("error in ms_deformable_col2im_cuda: " + ERROR)
+        sys.stderr.write("torch.autograd.gradcheck.GradcheckError: Jacobian mismatch\\n")
+        raise GradcheckError("Jacobian mismatch")
+    print(f"* {{FLAG}} check_gradient_numerical(D={{channels}})")
+
+
+BROKEN = {broken}
+ERROR = {error!r}
+FLAG = {flag!r}
+
+if __name__ == "__main__":
+    print("* True check_forward_equal_with_pytorch_double: max_abs_err 8.67e-19 max_rel_err 1.98e-16")
+    print("* True check_forward_equal_with_pytorch_float: max_abs_err 4.66e-10 max_rel_err 1.13e-07")
+    for channels in [30, 32, 64, 71, 1025, 2048, 3096]:
+        check_gradient_numerical(channels, True, True, True)
 """
 
+RESOURCES = "too many resources requested for launch"
 
-def test_upstream_test_keeps_the_cuda_error_lines(tmp_path):
-    (tmp_path / "test.py").write_text(FAKE_UPSTREAM_TEST)
-    result = wheels.run_upstream_test(tmp_path)
+
+def fake_upstream(tmp_path, broken=(), error=RESOURCES, flag="True"):
+    (tmp_path / "test.py").write_text(
+        UPSTREAM_TEST_TEMPLATE.format(broken=set(broken) or "set()", error=error, flag=flag)
+    )
+    return tmp_path
+
+
+def test_upstream_test_passes_when_every_check_passes(tmp_path):
+    result = wheels.run_upstream_test(fake_upstream(tmp_path))
+    assert result["ok"] is True
+    assert len(result["lines"]) == wheels.UPSTREAM_TEST_LINES == 9
+    assert "separate_runs" not in result
+
+
+def test_upstream_test_accepts_only_the_recorded_d2048_failure(tmp_path):
+    result = wheels.run_upstream_test(fake_upstream(tmp_path, broken={2048}))
+    assert result["ok"] is True
+    assert result["accepted_failure"]["check"] == "check_gradient_numerical(D=2048)"
+    assert result["cuda_errors"] == [f"error in ms_deformable_col2im_cuda: {RESOURCES}"]
+    assert result["exception"].endswith("GradcheckError")
+    assert len(result["lines"]) == 7
+    [d3096] = result["separate_runs"]
+    assert d3096["ok"] is True
+    assert d3096["lines"] == ["* True check_gradient_numerical(D=3096)"]
+
+
+def test_upstream_test_fails_if_a_later_check_fails_on_its_own(tmp_path):
+    result = wheels.run_upstream_test(fake_upstream(tmp_path, broken={2048, 3096}))
     assert result["ok"] is False
-    assert result["returncode"] == 1
-    assert len(result["lines"]) == 2
-    assert result["cuda_errors"] == [
-        "error in ms_deformable_col2im_cuda: too many resources requested for launch"
-    ]
-    assert "D=1025" in result["stdout_tail"]
+    assert result["separate_runs"][0]["cuda_errors"]
 
 
-def test_upstream_test_passes_only_with_every_line_true(tmp_path):
-    lines = "\n".join(f"print('* True check_{i}')" for i in range(wheels.UPSTREAM_TEST_LINES))
-    (tmp_path / "test.py").write_text(lines + "\n")
-    result = wheels.run_upstream_test(tmp_path)
-    assert result["ok"] is True and result["cuda_errors"] == []
+@pytest.mark.parametrize(
+    "broken, error",
+    [
+        ({1025}, RESOURCES),  # a different check fails
+        ({2048}, "an illegal memory access was encountered"),  # a different CUDA error
+        ({71, 2048}, RESOURCES),  # more than the accepted failure
+    ],
+)
+def test_upstream_test_rejects_other_failures(tmp_path, broken, error):
+    result = wheels.run_upstream_test(fake_upstream(tmp_path, broken=broken, error=error))
+    assert result["ok"] is False
+    assert "separate_runs" not in result
+
+
+def test_upstream_test_rejects_a_false_line(tmp_path):
+    result = wheels.run_upstream_test(fake_upstream(tmp_path, flag="False"))
+    assert result["ok"] is False

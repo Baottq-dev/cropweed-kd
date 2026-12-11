@@ -90,7 +90,36 @@ MSDA_CUDA_FILE = "src/cuda/ms_deform_attn_cuda.cu"
 DISPATCH_OLD = "AT_DISPATCH_FLOATING_TYPES(value.type(),"
 DISPATCH_NEW = "AT_DISPATCH_FLOATING_TYPES(value.scalar_type(),"
 DISPATCH_LINES = (69, 139)  # 1-based lines of the two calls in the pinned Mask2Former commit
-UPSTREAM_TEST_LINES = 9  # ops/test.py prints 2 forward checks and 7 gradient checks
+# What ops/test.py of the pinned Mask2Former commit checks, in order.
+UPSTREAM_CHECKS = (
+    "check_forward_equal_with_pytorch_double",
+    "check_forward_equal_with_pytorch_float",
+    *(f"check_gradient_numerical(D={d})" for d in (30, 32, 64, 71, 1025, 2048, 3096)),
+)
+UPSTREAM_TEST_LINES = len(UPSTREAM_CHECKS)
+
+# Decided on 2026-12-11 (ADR-0009). On the RTX PRO 6000 Blackwell (sm_120) the gradient check at
+# D=2048 fails because one backward kernel cannot be launched; the original code only prints the
+# CUDA error and carries on, so the gradient stays zero. That kernel is chosen only when the
+# channels per head are a multiple of 1024 above 1024. Mask2Former, OneFormer and MaskDINO use
+# d_model 256 with 8 heads, 32 channels per head, which ops/test.py checks at D=32 and which the
+# op checks cover in fp32. The failure is accepted and recorded, the source is not changed, and
+# the checks test.py never reaches after it are run one by one with test.py's own function.
+ACCEPTED_UPSTREAM_FAILURE = {
+    "check": "check_gradient_numerical(D=2048)",
+    "cuda_error": "error in ms_deformable_col2im_cuda: too many resources requested for launch",
+    "kernel": "ms_deformable_col2im_gpu_kernel_shm_reduce_v2_multi_blocks",
+    "used_when": "channels per head > 1024 and a multiple of 1024",
+    "models_use": "256 / 8 heads = 32 channels per head (Mask2Former, OneFormer, MaskDINO)",
+    "decided": "2026-12-11, ADR-0009",
+}
+# Runs one gradient check with test.py's own function (test.py stops at its first failure).
+RUN_ONE_UPSTREAM_CHECK = (
+    "import importlib.util; "
+    "spec = importlib.util.spec_from_file_location('msda_upstream_test', 'test.py'); "
+    "test = importlib.util.module_from_spec(spec); spec.loader.exec_module(test); "
+    "test.check_gradient_numerical({channels}, True, True, True)"
+)
 
 
 class WheelError(RuntimeError):
@@ -365,29 +394,75 @@ def _run_checks(msda_ops: Path, report: Path) -> dict[str, Any]:
     return checks
 
 
-def run_upstream_test(msda_ops: Path, timeout: int = 3600) -> dict[str, Any]:
-    """Run Mask2Former's own ``ops/test.py`` and keep its output.
+def _upstream_run(msda_ops: Path, cmd: list[str], timeout: int) -> dict[str, Any]:
+    """Run test.py (or one of its checks) and keep its output.
 
-    Besides the ``* True/False name`` result lines, the CUDA code reports a failed kernel launch
-    only with ``printf("error in ms_deformable_...: ...")`` on stdout and carries on, so those
-    lines are collected as ``cuda_errors`` and the whole stdout is kept as well.
+    The CUDA code reports a failed kernel launch only with ``printf("error in ...")`` on stdout
+    and carries on, so those lines are collected as ``cuda_errors``.
     """
-    result = subprocess.run(
-        [sys.executable, "test.py"], cwd=msda_ops, capture_output=True, text=True, timeout=timeout
-    )
-    lines = [m.groups() for m in re.finditer(r"^\* (True|False) (.+)$", result.stdout, re.MULTILINE)]
-    passed = [name for flag, name in lines if flag == "True"]
-    cuda_errors = re.findall(r"^error in ms_deformable_\w+: .*$", result.stdout, re.MULTILINE)
+    result = subprocess.run(cmd, cwd=msda_ops, capture_output=True, text=True, timeout=timeout)
+    lines = re.findall(r"^\* (True|False) (.+)$", result.stdout, re.MULTILINE)
+    exceptions = re.findall(r"^([\w.]+(?:Error|Exception)): ", result.stderr, re.MULTILINE)
     return {
-        "ok": result.returncode == 0
-        and len(lines) == UPSTREAM_TEST_LINES
-        and len(passed) == len(lines)
-        and not cuda_errors,
+        "command": " ".join(cmd[1:]) if cmd[1] == "test.py" else cmd[-1],
         "returncode": result.returncode,
         "lines": [f"* {flag} {name}" for flag, name in lines],
-        "cuda_errors": sorted(set(cuda_errors)),
+        "cuda_errors": sorted(
+            set(re.findall(r"^error in ms_deformable_\w+: .*$", result.stdout, re.MULTILINE))
+        ),
+        "exception": exceptions[-1] if exceptions else None,
         "stdout_tail": result.stdout[-6000:],
         "stderr_tail": result.stderr[-3000:],
+    }
+
+
+def _names(run: dict[str, Any]) -> list[str]:
+    """Check names of the ``* True name: details`` lines."""
+    return [line.split(" ", 2)[2].split(":")[0] for line in run["lines"]]
+
+
+def _clean(run: dict[str, Any]) -> bool:
+    return (
+        run["returncode"] == 0
+        and not run["cuda_errors"]
+        and all(line.startswith("* True ") for line in run["lines"])
+    )
+
+
+def run_upstream_test(msda_ops: Path, timeout: int = 3600) -> dict[str, Any]:
+    """Run Mask2Former's own ``ops/test.py``; passes when all its checks pass.
+
+    The one accepted exception is ``ACCEPTED_UPSTREAM_FAILURE``: test.py passes every check
+    before it, fails there with exactly that CUDA error, and every check after it passes when
+    run on its own.
+    """
+    run = _upstream_run(msda_ops, [sys.executable, "test.py"], timeout)
+    if _clean(run) and _names(run) == list(UPSTREAM_CHECKS):
+        return {**run, "ok": True}
+    accepted = ACCEPTED_UPSTREAM_FAILURE
+    stop = UPSTREAM_CHECKS.index(accepted["check"])
+    matches = (
+        run["returncode"] != 0
+        and _names(run) == list(UPSTREAM_CHECKS[:stop])
+        and all(line.startswith("* True ") for line in run["lines"])
+        and run["cuda_errors"] == [accepted["cuda_error"]]
+        and str(run["exception"]).endswith("GradcheckError")
+    )
+    if not matches:
+        return {**run, "ok": False}
+    separate = []
+    for check in UPSTREAM_CHECKS[stop + 1 :]:
+        channels = int(check.split("D=")[1].rstrip(")"))
+        one = _upstream_run(
+            msda_ops, [sys.executable, "-c", RUN_ONE_UPSTREAM_CHECK.format(channels=channels)], timeout
+        )
+        one["ok"] = _clean(one) and _names(one) == [check]
+        separate.append(one)
+    return {
+        **run,
+        "ok": all(one["ok"] for one in separate),
+        "accepted_failure": accepted,
+        "separate_runs": separate,
     }
 
 
