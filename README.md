@@ -35,10 +35,11 @@ cropweed-kd-make-splits --manifest data/manifests/phenobench.csv --out data/mani
 
 ## Trên molab
 
-Mở `notebooks/molab/00_smoke_test.py` và bấm lần lượt các nút:
+Mở `notebooks/molab/00_smoke_test.py`, xem ô cấu hình, rồi chạy ô "Bước 1" (hoặc Run all). Các ô chạy lần lượt từ trên xuống, ô sau tự chạy khi ô trước xong:
 
 1. Lấy code, tạo venv, cài gói.
 2. Kiểm tra GPU.
 3. Tải PhenoBench, chuyển đổi và so với manifest.
+4. Gom báo cáo JSON để tải về laptop.
 
 Bước 3 gọi `python -m cropweed_kd.data.fetch`; lệnh này trả mã lỗi khác 0 nếu dữ liệu không khớp manifest.
