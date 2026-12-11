@@ -20,6 +20,11 @@ dependencies = [
 # The devkit pins torchmetrics 0.10.3, which imports pkg_resources: removed in setuptools 81.
 eval = ["phenobench[eval]==0.1.0", "setuptools<81"]
 dev = ["pytest>=8.0", "ruff>=0.6", "mypy>=1.10", "marimo>=0.16", "pre-commit>=3.7"]
+# Building the compiled extensions (cropweed-kd wheels build): pip wheel needs pip and wheel
+# in the environment, and torch's extension builder uses ninja for parallel compilation.
+build = ["pip", "wheel", "ninja"]
+# CUDA toolkit from PyPI, matching torch 2.11.0+cu130. Skip it if a system toolkit is used.
+cuda13 = ["cuda-toolkit[nvcc,nvvm,crt,cccl]==13.0.2"]
 
 [project.scripts]
 cropweed-kd = "cropweed_kd.cli:main"

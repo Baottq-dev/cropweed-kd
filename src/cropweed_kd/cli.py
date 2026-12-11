@@ -20,6 +20,7 @@ COMMANDS: dict[str, tuple[str, str]] = {
         "download, convert and verify PhenoBench against the manifest",
     ),
     "smoke": ("cropweed_kd.runtime.smoke", "GPU smoke checks (bf16, torch.compile, SDPA)"),
+    "wheels": ("cropweed_kd.runtime.wheels", "build, store, install and check the compiled extensions"),
 }
 
 
