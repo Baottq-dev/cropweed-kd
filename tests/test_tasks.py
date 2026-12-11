@@ -37,10 +37,12 @@ def ctx(tmp_path, user=None, root=ROOT):
 
 
 def test_registry():
-    assert set(tasks.TASKS) == {"smoke", "build_wheels", "check_wheels"}
+    assert set(tasks.TASKS) == {"smoke", "build_wheels", "check_wheels", "mask2former_probe"}
     assert all(t.help for t in tasks.TASKS.values())
     assert tasks.TASKS["build_wheels"].extras == ("build", "cuda13")
     assert tasks.TASKS["check_wheels"].needs_hf
+    assert tasks.TASKS["mask2former_probe"].needs_hf
+    assert tasks.TASKS["mask2former_probe"].extras == ("eval", "d2")
 
 
 def test_help_lists_the_tasks(capsys):
@@ -75,6 +77,41 @@ def test_build_wheels_pushes_only_with_an_account(tmp_path):
     steps = tasks._build_wheels(ctx(tmp_path, user="someone"))
     assert [s.name for s in steps] == ["build", "push"]
     assert "someone/cropweed-kd-data" in steps[1].args
+
+
+def test_mask2former_probe_installs_wheels_fetches_data_then_probes(tmp_path):
+    c = ctx(tmp_path, user="someone")
+    steps = tasks._mask2former_probe(c)
+    assert [s.name for s in steps] == ["pull", "install", "phenobench", "probe"]
+    probe = steps[-1].args
+    assert probe[:2] == ["mask2former", "probe"]
+    assert probe[probe.index("--data") + 1] == str(tmp_path / "data" / "phenobench")
+    out = Path(probe[probe.index("--out") + 1])
+    assert c.run_dir not in out.parents  # checkpoints never land in the uploaded folder
+    assert {p.name for p in tasks._mask2former_probe_keep(c)} == {"log.txt", "config.yaml", "metrics.json"}
+    with pytest.raises(TaskError):
+        tasks._mask2former_probe(ctx(tmp_path))
+
+
+def test_mask2former_command_line_accepts_the_task_arguments(tmp_path, monkeypatch):
+    pytest.importorskip("torch")
+    from cropweed_kd.frameworks.detectron2 import mask2former
+
+    seen = {}
+
+    def fake_probe(settings, iters, eval_images):
+        seen.update(settings=settings, iters=iters, eval_images=eval_images)
+        return {"ok": True}
+
+    monkeypatch.setattr(mask2former, "probe", fake_probe)
+    report = tmp_path / "probe.json"
+    args = ["probe", "--data", "D", "--out", "O", "--report", str(report), "SOLVER.AMP.ENABLED", "False"]
+    assert mask2former.main(args) == 0
+    assert seen["settings"].data_root == Path("D")
+    assert seen["settings"].ims_per_batch is None  # the recipe's batch
+    assert seen["settings"].opts == ["SOLVER.AMP.ENABLED", "False"]
+    assert (seen["iters"], seen["eval_images"]) == (60, 40)
+    assert report.exists()
 
 
 def test_check_wheels_needs_an_account(tmp_path, no_token, capsys):

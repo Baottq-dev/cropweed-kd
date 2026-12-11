@@ -102,14 +102,36 @@ def _reporting(ctx: Context, name: str, args: list[str], report: str) -> Step:
     return Step(name, [*args, "--report", str(path)], path)
 
 
-def _smoke(ctx: Context) -> list[Step]:
-    smoke = ctx.run_dir / "smoke.json"
+def _phenobench(ctx: Context) -> Step:
+    """Download PhenoBench, convert it into ``<work>/data/phenobench`` and verify the manifest."""
     manifest, splits = ctx.manifest("phenobench.csv"), ctx.manifest("phenobench_splits.csv")
     fetch = ["fetch-phenobench", "--work", str(ctx.work / "data")]
     fetch += ["--manifest", str(manifest), "--splits", str(splits)]
+    return _reporting(ctx, "phenobench", fetch, "fetch.json")
+
+
+def _phenobench_root(ctx: Context) -> Path:
+    return ctx.work / "data" / "phenobench"
+
+
+def _wheels_from_hub(ctx: Context, name: str) -> list[Step]:
+    """Download the prebuilt detectron2 and MSDeformAttn wheels, verify, install and check them."""
+    if not ctx.data_repo:
+        raise TaskError(f"{name} downloads from <hf-user>/cropweed-kd-data: give --hf-user or HF_TOKEN")
+    wheels = str(ctx.work / "wheels_hf")
+    pull = ["wheels", "pull", "--repo", ctx.data_repo, "--out", wheels]
+    install = ["wheels", "install", wheels, "--work", str(ctx.work / "build")]
+    return [
+        _reporting(ctx, "pull", pull, "wheels_pull.json"),
+        _reporting(ctx, "install", install, "wheels_install.json"),
+    ]
+
+
+def _smoke(ctx: Context) -> list[Step]:
+    smoke = ctx.run_dir / "smoke.json"
     return [
         Step("gpu", ["smoke", "--out", str(smoke), "--work", str(ctx.work)], smoke),
-        _reporting(ctx, "phenobench", fetch, "fetch.json"),
+        _phenobench(ctx),
     ]
 
 
@@ -128,15 +150,27 @@ def _build_wheels_keep(ctx: Context) -> list[Path]:
 
 
 def _check_wheels(ctx: Context) -> list[Step]:
-    if not ctx.data_repo:
-        raise TaskError("check_wheels downloads from <hf-user>/cropweed-kd-data: give --hf-user or HF_TOKEN")
-    wheels = str(ctx.work / "wheels_hf")
-    pull = ["wheels", "pull", "--repo", ctx.data_repo, "--out", wheels]
-    install = ["wheels", "install", wheels, "--work", str(ctx.work / "build")]
+    return _wheels_from_hub(ctx, "check_wheels")
+
+
+def _mask2former_probe_dir(ctx: Context) -> Path:
+    return ctx.work / "mask2former" / "probe" / ctx.run_dir.name
+
+
+def _mask2former_probe(ctx: Context) -> list[Step]:
+    out = _mask2former_probe_dir(ctx)
+    probe = ["mask2former", "probe", "--data", str(_phenobench_root(ctx)), "--out", str(out)]
     return [
-        _reporting(ctx, "pull", pull, "wheels_pull.json"),
-        _reporting(ctx, "install", install, "wheels_install.json"),
+        *_wheels_from_hub(ctx, "mask2former_probe"),
+        _phenobench(ctx),
+        _reporting(ctx, "probe", probe, "probe.json"),
     ]
+
+
+def _mask2former_probe_keep(ctx: Context) -> list[Path]:
+    # Logs and configuration only; the checkpoint and labels stay on the local disk.
+    out = _mask2former_probe_dir(ctx)
+    return [out / "log.txt", out / "config.yaml", out / "metrics.json"]
 
 
 TASKS: dict[str, Task] = {
@@ -161,6 +195,15 @@ TASKS: dict[str, Task] = {
             "download the wheels from <hf-user>/cropweed-kd-data, verify, install and check them",
             _check_wheels,
             needs_hf=True,
+        ),
+        Task(
+            "mask2former_probe",
+            "Mask2Former R50 on PhenoBench: GPU memory and speed at the recipe's batch, "
+            "loader determinism, fp32 evaluation checked against the devkit",
+            _mask2former_probe,
+            extras=("eval", "d2"),
+            needs_hf=True,
+            keep=_mask2former_probe_keep,
         ),
     )
 }
