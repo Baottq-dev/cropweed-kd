@@ -169,8 +169,9 @@ def filter_partial(
     key = pred_inv[in_partial] * len(part_ids) + part_inv
     inside = torch.bincount(key, minlength=len(pred_ids) * len(part_ids)).reshape(len(pred_ids), -1)
     # The devkit computes a / (b + 1e-12) with int64 sums, which torch evaluates in float32.
-    share = inside.to(torch.float32) / (areas.to(torch.float32)[:, None] + 1e-12)
-    drop = (share > 0.5).any(dim=1) & (pred_ids > 0)
+    # Done on the CPU, like the devkit, whatever device the maps are on.
+    share = inside.cpu().to(torch.float32) / (areas.cpu().to(torch.float32)[:, None] + 1e-12)
+    drop = ((share > 0.5).any(dim=1) & (pred_ids.cpu() > 0)).to(pred_ids.device)
     if bool(drop.any()):
         pred_semantics = pred_semantics.masked_fill(drop[pred_inv], 0)
     return pred_semantics, gt_semantics
@@ -392,6 +393,23 @@ def evaluate_dir(
     return metrics
 
 
+def write_per_image(path: Path, rows: list[dict[str, Any]]) -> None:
+    """Per-image table as Parquet (``.parquet``, needs pyarrow) or CSV (any other suffix)."""
+    fields = sorted({k for r in rows for k in r}, key=lambda k: (k != "name", k))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.suffix == ".parquet":
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        table = pa.table({k: [r.get(k) for r in rows] for k in fields})
+        pq.write_table(table, path)
+        return
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="cropweed-kd evaluate",
@@ -405,7 +423,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-plants", action="store_true", help="skip semantics and plant panoptic")
     parser.add_argument("--leaves", action="store_true", help="also evaluate leaf instances")
     parser.add_argument("--official", action="store_true", help="also run the devkit and compare")
-    parser.add_argument("--per-image", type=Path, help="write the per-image table here (CSV)")
+    parser.add_argument("--per-image", type=Path, help="write the per-image table here (.parquet or .csv)")
     parser.add_argument("--report", type=Path, help="write the JSON report here")
     args = parser.parse_args(argv)
 
@@ -419,13 +437,7 @@ def main(argv: list[str] | None = None) -> int:
         report["official"] = official
         report["agreement"] = compare(report["metrics"], official)
     if args.per_image:
-        rows = metrics.rows()
-        args.per_image.parent.mkdir(parents=True, exist_ok=True)
-        with args.per_image.open("w", newline="", encoding="utf-8") as fh:
-            fields = sorted({k for r in rows for k in r}, key=lambda k: (k != "name", k))
-            writer = csv.DictWriter(fh, fieldnames=fields)
-            writer.writeheader()
-            writer.writerows(rows)
+        write_per_image(args.per_image, metrics.rows())
     text = json.dumps(report, indent=2)
     print(text)
     if args.report:
