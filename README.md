@@ -27,6 +27,7 @@ pytest
 | `make-splits` | Tạo hoặc kiểm các tập con PhenoBench đã chốt |
 | `fetch-phenobench` | Tải PhenoBench ở revision đã ghim, chuyển đổi, so với manifest |
 | `smoke` | Kiểm tra GPU: bf16, TF32, `torch.compile`, SDPA |
+| `evaluate` | Chấm một thư mục dự đoán theo đúng cách của `phenobench-eval` |
 | `wheels` | Build, lưu, cài và kiểm tra extension biên dịch (detectron2, MSDeformAttn) |
 | `task` | Chạy trọn một việc có tên (chuỗi lệnh ở trên), ghi một báo cáo gộp và đẩy lên HF |
 
@@ -46,6 +47,27 @@ Các tập con (train, val nội bộ, val chính thức, test) đã chốt tron
 ```bash
 cropweed-kd make-splits --manifest data/manifests/phenobench.csv --out data/manifests/phenobench_splits.csv --check
 ```
+
+## Đánh giá
+
+`cropweed-kd evaluate` chấm một thư mục dự đoán có cùng layout mà `phenobench-eval` đọc (`semantics/`, `plant_instances/`, `leaf_instances/`):
+
+```bash
+cropweed-kd evaluate --gt data/processed/phenobench --split val --pred <thư mục dự đoán> \
+    --leaves --official --report report.json --per-image per_image.csv
+```
+
+- **Cách tính giống hệt bộ chấm chính thức:**
+  - IoU của đất, cây trồng, cỏ tính trên toàn tập; cây bị cắt (lớp 3, 4) gộp vào cây trồng và cỏ.
+  - PQ tính theo từng ảnh rồi lấy trung bình trên các ảnh có lớp đó.
+  - Bỏ các cây hiện dưới 50% trong tile, và bỏ dự đoán nằm quá nửa trong những cây đó.
+  - PQ+ = (IoU đất + PQ cây trồng + PQ cỏ) / 3.
+- **Kết quả khớp tuyệt đối, không chỉ xấp xỉ:**
+  - Các phép tính float32 làm đúng thứ tự như bộ chấm, nên mọi số đều trùng khít.
+  - `tests/test_metrics_vs_official.py` kiểm điều này trên dữ liệu tổng hợp và trên ảnh val thật.
+- **Nhanh hơn khoảng 20 lần:** khoảng 130 ms mỗi ảnh trên CPU laptop, so với khoảng 2,7 giây của bộ chấm chính thức. Vì vậy bản này dùng để chấm val trong lúc train.
+- **Số trong paper** lấy từ bộ chấm chính thức. `--official` chạy thêm bộ chấm đó và báo hai bên có khớp sau khi làm tròn hay không.
+- **`--per-image`** ghi số liệu của từng ảnh, dùng cho thống kê bootstrap.
 
 ## Extension biên dịch: detectron2 và MSDeformAttn
 
