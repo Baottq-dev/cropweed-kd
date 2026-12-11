@@ -6,10 +6,12 @@ sets, and why:
 
 - Datasets: PhenoBench train and val; soil is stuff, crop and weed are things.
 - ``MODEL.SEM_SEG_HEAD.NUM_CLASSES`` = 3 (soil, crop, weed).
-- ``SOLVER.MAX_ITER``: the recipe's 50 epochs over the training images at ``IMS_PER_BATCH``
-  (the 1x schedule of ADR-0005), times ``schedule``.
-- ``SOLVER.STEPS``: at the recipe's fractions of ``MAX_ITER`` (0.889 and 0.963).
-- ``SOLVER.BASE_LR``: the recipe's value times ``lr_scale`` (ADR-0005, tier A).
+- ``SOLVER.MAX_ITER``: the length of the official PhenoBench Mask2Former baseline, 400,000
+  images (50,000 iterations at batch 8), i.e. 25,000 iterations at the recipe's batch of 16
+  (284 epochs of the 1,407 training images). ``schedule`` scales it; it stays 1 unless a run
+  must be shortened to fit a session (ADR-0007). Nothing is tuned (ADR-0011).
+- ``SOLVER.STEPS``: at the recipe's fractions of ``MAX_ITER`` (0.889 and 0.963). The shape of
+  the schedule is the recipe's; only its length comes from the PhenoBench baseline.
 - A vertical flip right after the recipe's horizontal flip (ADR-0006).
 - ``TEST.EVAL_PERIOD``: 10% of the schedule; the best checkpoint by PQ+ and the last one are
   kept (ADR-0005). ``SOLVER.CHECKPOINT_PERIOD``: never, so nothing else is written (ADR-0007).
@@ -48,8 +50,11 @@ TRAIN = "phenobench_train_panoptic"
 VAL = "phenobench_val_panoptic"
 METRIC = "phenobench/pq_plus"
 
-# maskformer2_R50_bs16_50ep: 368,750 iterations x 16 images = 49.9 epochs of COCO train2017.
-RECIPE_EPOCHS = 50
+# Length of the official PhenoBench baseline (PRBonn/phenobench-baselines,
+# leaf_instance_segmentation/mask2former/configs/Base-PhenorobPlants-PanopticSegmentation.yaml,
+# which the panoptic baseline uses): MAX_ITER 50,000 at IMS_PER_BATCH 8.
+PHENOBENCH_SCHEDULE_IMAGES = 50_000 * 8
+# maskformer2_R50_bs16_50ep: step decays at these iterations of 368,750.
 RECIPE_MAX_ITER = 368_750
 RECIPE_STEPS = (327_778, 355_092)
 EVAL_FRACTION = 0.1
@@ -60,8 +65,7 @@ class Settings:
     data_root: Path  # official PhenoBench layout
     out_dir: Path
     seed: int = 0
-    schedule: float = 1.0  # multiple of the 1x schedule
-    lr_scale: float = 1.0  # multiple of the recipe's BASE_LR
+    schedule: float = 1.0  # multiple of the PhenoBench schedule; 1 unless a session forces less
     ims_per_batch: int | None = None  # None: the recipe's 16
     max_iter: int | None = None  # replaces the schedule (probes, tests)
     eval_period: int | None = None  # None: 10% of the schedule; 0: no evaluation during training
@@ -73,8 +77,9 @@ class Settings:
     opts: list[str] = field(default_factory=list)  # further KEY VALUE overrides, recorded
 
 
-def one_x_iters(n_train: int, ims_per_batch: int) -> int:
-    return round(RECIPE_EPOCHS * n_train / ims_per_batch)
+def one_x_iters(ims_per_batch: int) -> int:
+    """Iterations of the PhenoBench schedule at ``ims_per_batch``."""
+    return round(PHENOBENCH_SCHEDULE_IMAGES / ims_per_batch)
 
 
 def scaled_steps(max_iter: int) -> tuple[int, ...]:
@@ -134,7 +139,7 @@ def subset_root(gt_root: Path, split: str, names: list[str], dest: Path) -> Path
 # ---------------------------------------------------------------- config
 
 
-def build_cfg(settings: Settings, n_train: int, source: Path) -> Any:
+def build_cfg(settings: Settings, source: Path) -> Any:
     from detectron2.config import get_cfg
     from detectron2.projects.deeplab import add_deeplab_config
     from mask2former import add_maskformer2_config
@@ -143,9 +148,8 @@ def build_cfg(settings: Settings, n_train: int, source: Path) -> Any:
     add_deeplab_config(cfg)
     add_maskformer2_config(cfg)
     cfg.merge_from_file(str(source / R50_PANOPTIC_CONFIG))
-    recipe_lr = cfg.SOLVER.BASE_LR
     batch = settings.ims_per_batch or cfg.SOLVER.IMS_PER_BATCH
-    max_iter = settings.max_iter or round(one_x_iters(n_train, batch) * settings.schedule)
+    max_iter = settings.max_iter or round(one_x_iters(batch) * settings.schedule)
     period = eval_period_for(max_iter) if settings.eval_period is None else settings.eval_period
 
     cfg.DATASETS.TRAIN = (TRAIN,)
@@ -156,7 +160,6 @@ def build_cfg(settings: Settings, n_train: int, source: Path) -> Any:
     if settings.device is not None:
         cfg.MODEL.DEVICE = settings.device
     cfg.SOLVER.IMS_PER_BATCH = batch
-    cfg.SOLVER.BASE_LR = recipe_lr * settings.lr_scale
     cfg.SOLVER.MAX_ITER = max_iter
     cfg.SOLVER.STEPS = scaled_steps(max_iter)
     cfg.SOLVER.CHECKPOINT_PERIOD = 10 * max_iter + 1  # never: only model_final and model_best
@@ -275,7 +278,7 @@ def _setup(settings: Settings) -> tuple[Any, Any, Path, dict[str, Any]]:
     settings.out_dir.mkdir(parents=True, exist_ok=True)
     prepared = settings.out_dir / "labels"
     data = register_datasets(settings.data_root, prepared, {TRAIN: "train", VAL: "val"})
-    cfg = build_cfg(settings, data[TRAIN]["images"], source)
+    cfg = build_cfg(settings, source)
     default_setup(cfg, argparse.Namespace(config_file="", eval_only=False, opts=settings.opts))
     setup_logger(output=cfg.OUTPUT_DIR, name="mask2former")
     setup_logger(output=cfg.OUTPUT_DIR, name="cropweed_kd")
@@ -361,6 +364,9 @@ def train(settings: Settings) -> dict[str, Any]:
             "steps": list(cfg.SOLVER.STEPS),
             "eval_period": cfg.TEST.EVAL_PERIOD,
             "weights": cfg.MODEL.WEIGHTS,
+            "schedule": settings.schedule,
+            "schedule_images": cfg.SOLVER.MAX_ITER * cfg.SOLVER.IMS_PER_BATCH,
+            "schedule_source": "phenobench-baselines Mask2Former: MAX_ITER 50000 x IMS_PER_BATCH 8",
         },
         # detectron2's AMPTrainer autocasts to its default dtype, float16.
         "precision": {
@@ -424,8 +430,7 @@ def probe(
     settings.eval_period = 0
     # The 1x schedule's LR steps, so the probe trains at the LR of the start of a real run
     # (detectron2 drops steps beyond MAX_ITER).
-    n_train = len(list((settings.data_root / "train" / schema.SEMANTICS).glob("*.png")))
-    steps = scaled_steps(one_x_iters(n_train, settings.ims_per_batch or 16))
+    steps = scaled_steps(one_x_iters(settings.ims_per_batch or 16))
     settings.opts = [*settings.opts, "SOLVER.STEPS", str(steps)]
     cfg, train_net, _, data = _setup(settings)
     trainer_cls = make_trainer(train_net, settings.data_root)
@@ -468,11 +473,10 @@ def probe(
     report["weights"] = weights_info(cfg.MODEL.WEIGHTS)
     if cuda:
         torch.cuda.reset_peak_memory_stats()
-    n_train = data[TRAIN]["images"]
     report["train"] = {
         "ims_per_batch": cfg.SOLVER.IMS_PER_BATCH,
         "num_workers": cfg.DATALOADER.NUM_WORKERS,
-        "one_x_iters": one_x_iters(n_train, cfg.SOLVER.IMS_PER_BATCH),
+        "one_x_iters": one_x_iters(cfg.SOLVER.IMS_PER_BATCH),
         "gpu_memory_gib": round(torch.cuda.get_device_properties(0).total_memory / 2**30, 2)
         if cuda
         else None,
@@ -570,8 +574,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     p_train = sub.add_parser("train", help="one training run, then the best checkpoint scored on val")
     _common(p_train)
-    p_train.add_argument("--schedule", type=float, default=1.0, help="multiple of the 1x schedule")
-    p_train.add_argument("--lr-scale", type=float, default=1.0, help="multiple of the recipe's BASE_LR")
+    p_train.add_argument(
+        "--schedule", type=float, default=1.0, help="multiple of the PhenoBench schedule (default 1)"
+    )
     p_train.add_argument("--max-iter", type=int, help="replace the schedule (tests)")
     p_train.add_argument("--budget-hours", type=float, default=10.5)
     p_probe = sub.add_parser("probe", help="memory, speed, loader determinism and evaluation check")
@@ -592,7 +597,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.command == "train":
         settings.schedule = args.schedule
-        settings.lr_scale = args.lr_scale
         settings.max_iter = args.max_iter
         settings.budget_hours = args.budget_hours
         report = train(settings)

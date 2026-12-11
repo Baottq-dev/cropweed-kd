@@ -115,7 +115,8 @@ def test_probe_reports_determinism_speed_and_agreement(tiny_phenobench, tmp_path
     assert report["ok"] is True
 
 
-def test_schedule_translation():
-    assert m2f.one_x_iters(1407, 16) == 4397
-    assert m2f.scaled_steps(4397) == (3908, 4234)  # 0.8889 and 0.9630 of the schedule
-    assert m2f.eval_period_for(4397) == 440
+def test_schedule_is_the_phenobench_baseline_length():
+    assert m2f.one_x_iters(8) == 50_000  # the baseline's own batch
+    assert m2f.one_x_iters(16) == 25_000  # 400,000 images = 284 epochs of 1,407
+    assert m2f.scaled_steps(25_000) == (22_222, 24_074)  # 0.8889 and 0.9630 of the schedule
+    assert m2f.eval_period_for(25_000) == 2_500
