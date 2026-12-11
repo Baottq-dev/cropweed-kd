@@ -4,7 +4,7 @@ Used at the start of every molab session: the dataset is never stored in our own
 Face repos (0 GB of quota), so each session rebuilds it and must prove it got the same
 pixels as the committed manifest. Any difference stops the run.
 
-    python -m cropweed_kd.data.fetch --work /root/cropweed_kd_work/data \
+    cropweed-kd fetch-phenobench --work /root/cropweed_kd_work/data \
         --manifest data/manifests/phenobench.csv --splits data/manifests/phenobench_splits.csv \
         --report /root/cropweed_kd_work/fetch_report.json
 """
@@ -94,7 +94,9 @@ def prepare(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Fetch, convert and verify PhenoBench.")
+    parser = argparse.ArgumentParser(
+        prog="cropweed-kd fetch-phenobench", description="Fetch, convert and verify PhenoBench."
+    )
     parser.add_argument("--work", type=Path, required=True, help="working folder on the local disk")
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--splits", type=Path, help="committed subsets CSV to check as well")

@@ -1,6 +1,6 @@
 """GPU smoke checks for a fresh molab session.
 
-    python -m cropweed_kd.runtime.smoke --out smoke_env.json
+    cropweed-kd smoke --out smoke_env.json
 
 Each check is independent and records its own error, so one failure does not hide the
 others. The checks answer the questions the plan leaves open before P1:
@@ -132,7 +132,7 @@ def run(work_dir: str | None = None) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="GPU smoke checks.")
+    parser = argparse.ArgumentParser(prog="cropweed-kd smoke", description="GPU smoke checks.")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--work", help="folder whose free disk space to report")
     args = parser.parse_args(argv)

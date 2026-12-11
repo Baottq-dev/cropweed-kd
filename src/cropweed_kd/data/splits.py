@@ -200,7 +200,9 @@ def describe(rows: list[SplitRow]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Make the pre-registered PhenoBench subsets.")
+    parser = argparse.ArgumentParser(
+        prog="cropweed-kd make-splits", description="Make the pre-registered PhenoBench subsets."
+    )
     src = parser.add_mutually_exclusive_group(required=True)
     src.add_argument("--manifest", type=Path, help="content manifest (data/manifests/phenobench.csv)")
     src.add_argument("--root", type=Path, help="converted dataset in the PhenoBench layout")

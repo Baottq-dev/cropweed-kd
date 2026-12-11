@@ -302,7 +302,9 @@ def check_expected_totals(stats: dict[str, Counter]) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(
+        prog="cropweed-kd convert-phenobench", description=__doc__.splitlines()[0]
+    )
     parser.add_argument(
         "--src", type=Path, required=True, help="folder of the FiftyOne export (samples.json)"
     )
