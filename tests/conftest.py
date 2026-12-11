@@ -11,6 +11,9 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
+import sys
+import types
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +28,28 @@ from cropweed_kd.utils.io import write_png
 SIZE = 64
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LOCAL_PHENOBENCH = REPO_ROOT / "data" / "PhenoBench_Raw"
+
+
+def _detectron2_from_source() -> None:
+    """Optional: run the ``detectron2`` tests on a CPU machine without the compiled wheel.
+
+    Point CROPWEED_KD_DETECTRON2_SRC at a checkout of the pinned detectron2 commit. Its compiled
+    module and the MSDeformAttn op are replaced by empty modules. Nothing in these tests calls
+    detectron2's compiled ops, and on CPU tensors Mask2Former uses its PyTorch MSDeformAttn.
+    """
+    src = os.environ.get("CROPWEED_KD_DETECTRON2_SRC")
+    if not src:
+        return
+    sys.path.insert(0, src)
+    compiled = types.ModuleType("detectron2._C")
+    # detectron2's environment report asks the compiled module how it was built.
+    compiled.get_compiler_version = lambda: "none (CPU test stub)"  # type: ignore[attr-defined]
+    compiled.get_cuda_version = lambda: "none (CPU test stub)"  # type: ignore[attr-defined]
+    sys.modules.setdefault("detectron2._C", compiled)
+    sys.modules.setdefault("MultiScaleDeformableAttention", types.ModuleType("MultiScaleDeformableAttention"))
+
+
+_detectron2_from_source()
 
 
 @dataclass

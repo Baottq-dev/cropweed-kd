@@ -25,6 +25,10 @@ COMMANDS: dict[str, tuple[str, str]] = {
         "PhenoBench metrics of a prediction folder, like phenobench-eval",
     ),
     "wheels": ("cropweed_kd.runtime.wheels", "build, store, install and check the compiled extensions"),
+    "mask2former": (
+        "cropweed_kd.frameworks.detectron2.mask2former",
+        "train or probe Mask2Former on PhenoBench with the authors' trainer",
+    ),
     "task": ("cropweed_kd.runtime.tasks", "run a named job end to end and upload its report"),
 }
 
