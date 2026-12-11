@@ -107,7 +107,8 @@ cropweed-kd wheels build --out wheels/
   - Model, mapper large-scale jitter, AdamW (hệ số 0,1 cho backbone), gradient clipping, AMP fp16, loss và ngưỡng suy luận đều giữ nguyên như gốc.
 - **Adapter chỉ đặt những thứ sau:**
   - Dataset: đất là stuff, cây trồng và cỏ là thing. Cây bị cắt ở mép tile (lớp 3, 4) được train như cây trồng và cỏ.
-  - Lịch "1×" bằng 50 epoch như công thức, quy về 1.407 ảnh: 4.397 vòng ở batch 16. Hai mốc giảm LR giữ đúng tỉ lệ của công thức.
+  - Độ dài lịch lấy từ baseline Mask2Former chính thức của PhenoBench: 400.000 lượt ảnh (50.000 vòng ở batch 8), tức 25.000 vòng ở batch 16, khoảng 284 epoch. Hai mốc giảm LR giữ đúng tỉ lệ của công thức.
+  - Không tuning siêu tham số: mọi model chạy công thức gốc như nhau.
   - Thêm lật dọc ngay sau lật ngang của công thức.
   - Chấm val mỗi 10% lịch, giữ checkpoint tốt nhất theo PQ+ và checkpoint cuối, không ghi checkpoint nào khác.
   - Tắt `ASPECT_RATIO_GROUPING`. Mọi tile đều 1024×1024 nên việc gom nhóm chỉ đổi thứ tự ảnh. Tắt nó đi thì batch không phụ thuộc số worker.
@@ -124,7 +125,7 @@ cropweed-kd mask2former train --data <work>/data/phenobench --out <thư mục> -
   - bộ nhớ GPU, giây mỗi vòng, thời gian chờ dữ liệu;
   - data loader có cho cùng các batch đầu với 0 và 3 worker hay không;
   - kết quả đánh giá fp32 trên 40 ảnh val có khớp bộ chấm chính thức không;
-  - thời gian dự kiến cho lịch 1×.
+  - thời gian dự kiến cho lịch đầy đủ.
 - **`train`** ghi các file sau vào thư mục chạy:
   - `summary.json`: cấu hình, sha256 của nhãn và của trọng số khởi đầu, augmentation đã dùng, precision, từng lần chấm, checkpoint tốt nhất, so sánh với bộ chấm chính thức;
   - `per_image.parquet`, `metrics.json`, `log.txt`, `config.yaml`;
@@ -143,7 +144,7 @@ Một việc là một chuỗi lệnh cố định, kèm các gói phụ nó c�
 | `build_wheels` | Build detectron2 và MSDeformAttn, kiểm tra, đẩy lên `<hf-user>/cropweed-kd-data` |
 | `check_wheels` | Tải wheel từ `<hf-user>/cropweed-kd-data`, kiểm sha256, cài, kiểm tra |
 | `mask2former_probe` | Cài wheel, tải PhenoBench, chạy `mask2former probe`. Checkpoint ở lại đĩa của máy, chỉ đẩy log và báo cáo |
-| `mask2former_recipe` | Cấu hình gốc của Mask2Former R50 (lịch 1×, LR gốc) với seed 0, 1, 2, theo ADR-0005 mục 4. Chỉ chạy khi `configs/tuning/mask2former_r50.yaml` đã được commit. Đẩy `summary.json`, `per_image.parquet` và log của từng seed |
+| `mask2former_r50_seed0`, `_seed1`, `_seed2` | Mask2Former R50 ở 1 mm/px, công thức gốc với lịch của PhenoBench, mỗi việc một seed. Mỗi seed khoảng 8 giờ, vừa một session. Đẩy `summary.json`, `per_image.parquet` và log |
 
 ```bash
 cropweed-kd task build_wheels --work /data/work --hf-user <hf-user> --install-extras
