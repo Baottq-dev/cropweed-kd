@@ -7,6 +7,7 @@ Knowledge distillation cho phân tích cây trồng – cỏ dại từ ảnh UA
 - `src/cropweed_kd/`: package. Mọi logic nằm ở đây, có test, và được dùng qua lệnh `cropweed-kd`.
 - `tests/`: test chạy trên CPU.
 - `data/manifests/`: manifest sha256 của PhenoBench và các tập con đã chốt.
+- `third_party/Mask2Former`: submodule, code gốc của tác giả, ghim ở commit `9b0651c`. Đây cũng là commit dùng để build wheel MSDeformAttn.
 
 ## Cài đặt
 
@@ -16,6 +17,8 @@ conda activate cropweed-kd
 pip install -e ".[dev,eval]"
 pytest
 ```
+
+Clone kèm submodule bằng `git clone --recurse-submodules`, hoặc chạy `git submodule update --init` sau khi clone. Lệnh `mask2former` cũng tự lấy submodule nếu chưa có. Extra `d2` cài các gói mà detectron2 và Mask2Former cần khi chạy. Bản thân detectron2 cài từ wheel dựng sẵn (mục bên dưới).
 
 ## Lệnh
 
@@ -29,6 +32,7 @@ pytest
 | `smoke` | Kiểm tra GPU: bf16, TF32, `torch.compile`, SDPA |
 | `evaluate` | Chấm một thư mục dự đoán theo đúng cách của `phenobench-eval` |
 | `wheels` | Build, lưu, cài và kiểm tra extension biên dịch (detectron2, MSDeformAttn) |
+| `mask2former` | Train hoặc chạy thử (probe) Mask2Former trên PhenoBench bằng trainer gốc của tác giả |
 | `task` | Chạy trọn một việc có tên (chuỗi lệnh ở trên), ghi một báo cáo gộp và đẩy lên HF |
 
 ## Dữ liệu PhenoBench
@@ -95,6 +99,40 @@ cropweed-kd wheels build --out wheels/
   cropweed-kd wheels install wheels/      # kiểm sha256, cài, chạy lại phép kiểm tra
   ```
 
+## Mask2Former
+
+`cropweed-kd mask2former` chạy Mask2Former R50 trên PhenoBench bằng chính `train_net.Trainer` của tác giả, nạp từ submodule.
+
+- **Công thức:** `configs/coco/panoptic-segmentation/maskformer2_R50_bs16_50ep.yaml`, khởi tạo từ trọng số ImageNet R-50 mà config đó dùng.
+  - Model, mapper large-scale jitter, AdamW (hệ số 0,1 cho backbone), gradient clipping, AMP fp16, loss và ngưỡng suy luận đều giữ nguyên như gốc.
+- **Adapter chỉ đặt những thứ sau:**
+  - Dataset: đất là stuff, cây trồng và cỏ là thing. Cây bị cắt ở mép tile (lớp 3, 4) được train như cây trồng và cỏ.
+  - Lịch "1×" bằng 50 epoch như công thức, quy về 1.407 ảnh: 4.397 vòng ở batch 16. Hai mốc giảm LR giữ đúng tỉ lệ của công thức.
+  - Thêm lật dọc ngay sau lật ngang của công thức.
+  - Chấm val mỗi 10% lịch, giữ checkpoint tốt nhất theo PQ+ và checkpoint cuối, không ghi checkpoint nào khác.
+  - Tắt `ASPECT_RATIO_GROUPING`. Mọi tile đều 1024×1024 nên việc gom nhóm chỉ đổi thứ tự ảnh. Tắt nó đi thì batch không phụ thuộc số worker.
+  - Ảnh test giữ nguyên 1024 px.
+- **Tái lập:** thứ tự ảnh và augmentation chỉ phụ thuộc (seed, epoch, chỉ số ảnh), không phụ thuộc số worker.
+- **Đánh giá:** chạy fp32 thật (không autocast, không TF32). Checkpoint tốt nhất được chấm lại, xuất PNG, rồi so với bộ chấm chính thức.
+
+```bash
+cropweed-kd mask2former probe --data <work>/data/phenobench --out <thư mục>   # bộ nhớ, tốc độ, kiểm tra
+cropweed-kd mask2former train --data <work>/data/phenobench --out <thư mục> --seed 0
+```
+
+- **`probe`** chạy 60 vòng ở batch của công thức và báo:
+  - bộ nhớ GPU, giây mỗi vòng, thời gian chờ dữ liệu;
+  - data loader có cho cùng các batch đầu với 0 và 3 worker hay không;
+  - kết quả đánh giá fp32 trên 40 ảnh val có khớp bộ chấm chính thức không;
+  - thời gian dự kiến cho lịch 1×.
+- **`train`** ghi các file sau vào thư mục chạy:
+  - `summary.json`: cấu hình, sha256 của nhãn và của trọng số khởi đầu, augmentation đã dùng, precision, từng lần chấm, checkpoint tốt nhất, so sánh với bộ chấm chính thức;
+  - `per_image.parquet`, `metrics.json`, `log.txt`, `config.yaml`;
+  - hai checkpoint (chỉ trên đĩa cục bộ).
+- **Quỹ thời gian:** lượt tự dừng nếu dự báo vượt `--budget-hours` (mặc định 10,5).
+
+Test của adapter (`pytest -m detectron2`) chạy được trên laptop không có GPU. Cách làm: trỏ `CROPWEED_KD_DETECTRON2_SRC` tới một bản checkout detectron2 ở commit đã ghim, rồi cài extra `d2`.
+
 ## Chạy theo việc: `cropweed-kd task`
 
 Một việc là một chuỗi lệnh cố định, kèm các gói phụ nó cần. Danh sách đầy đủ xem bằng `cropweed-kd task --help`.
@@ -104,6 +142,7 @@ Một việc là một chuỗi lệnh cố định, kèm các gói phụ nó c�
 | `smoke` | Kiểm tra GPU; tải PhenoBench và so với manifest |
 | `build_wheels` | Build detectron2 và MSDeformAttn, kiểm tra, đẩy lên `<hf-user>/cropweed-kd-data` |
 | `check_wheels` | Tải wheel từ `<hf-user>/cropweed-kd-data`, kiểm sha256, cài, kiểm tra |
+| `mask2former_probe` | Cài wheel, tải PhenoBench, chạy `mask2former probe`. Checkpoint ở lại đĩa của máy, chỉ đẩy log và báo cáo |
 
 ```bash
 cropweed-kd task build_wheels --work /data/work --hf-user <hf-user> --install-extras
