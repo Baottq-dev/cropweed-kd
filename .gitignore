@@ -6,6 +6,9 @@ data/*
 # Research notes, plans and ADRs stay local
 docs/
 
+# Notebooks stay local
+notebooks/
+
 # Run outputs pulled from Hugging Face
 outputs/
 wheels/
