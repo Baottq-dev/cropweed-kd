@@ -47,6 +47,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from cropweed_kd.runtime.pyenv import InstallError, pip_install
+
 BUILD_INFO = "build_info.json"
 MAX_GXX_MAJOR = 15
 
@@ -130,15 +132,6 @@ def _tail(path: Path, lines: int = 60) -> str:
 
 def _log(message: str) -> None:
     print(f"[wheels] {message}", flush=True)
-
-
-def pip_install(args: list[str]) -> None:
-    """Install into the running interpreter's environment, with uv when available."""
-    if shutil.which("uv"):
-        cmd = ["uv", "pip", "install", "--python", sys.executable, *args]
-    else:
-        cmd = [sys.executable, "-m", "pip", "install", *args]
-    _run(cmd)
 
 
 # ---------------------------------------------------------------- sources
@@ -672,7 +665,7 @@ def main(argv: list[str] | None = None) -> int:
             report = push(args.wheel_dir, args.repo)
         else:
             report = pull(args.repo, args.out, args.tag)
-    except WheelError as exc:
+    except (WheelError, InstallError) as exc:
         report = {"ok": False, "error": str(exc)}
         print(f"[wheels] ERROR: {exc}", file=sys.stderr, flush=True)
     _write_report(report, args.report)
