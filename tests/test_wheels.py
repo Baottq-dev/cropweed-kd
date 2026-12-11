@@ -203,7 +203,13 @@ class GradcheckError(RuntimeError):
     pass
 
 
+class OutOfMemoryError(RuntimeError):
+    pass
+
+
 def check_gradient_numerical(channels=4, grad_value=True, grad_sampling_loc=True, grad_attn_weight=True):
+    if channels in OOM:
+        raise OutOfMemoryError("CUDA out of memory. Tried to allocate 17.14 GiB.")
     if channels in BROKEN:
         for _ in range(3):
             print("error in ms_deformable_col2im_cuda: " + ERROR)
@@ -213,6 +219,7 @@ def check_gradient_numerical(channels=4, grad_value=True, grad_sampling_loc=True
 
 
 BROKEN = {broken}
+OOM = {oom}
 ERROR = {error!r}
 FLAG = {flag!r}
 
@@ -226,9 +233,11 @@ if __name__ == "__main__":
 RESOURCES = "too many resources requested for launch"
 
 
-def fake_upstream(tmp_path, broken=(), error=RESOURCES, flag="True"):
+def fake_upstream(tmp_path, broken=(), error=RESOURCES, flag="True", oom=()):
     (tmp_path / "test.py").write_text(
-        UPSTREAM_TEST_TEMPLATE.format(broken=set(broken) or "set()", error=error, flag=flag)
+        UPSTREAM_TEST_TEMPLATE.format(
+            broken=set(broken) or "set()", oom=set(oom) or "set()", error=error, flag=flag
+        )
     )
     return tmp_path
 
@@ -275,3 +284,18 @@ def test_upstream_test_rejects_other_failures(tmp_path, broken, error):
 def test_upstream_test_rejects_a_false_line(tmp_path):
     result = wheels.run_upstream_test(fake_upstream(tmp_path, flag="False"))
     assert result["ok"] is False
+
+
+def test_d3096_out_of_memory_is_recorded_as_not_runnable(tmp_path):
+    result = wheels.run_upstream_test(fake_upstream(tmp_path, broken={2048}, oom={3096}))
+    assert result["ok"] is True
+    assert result["not_runnable"] == ["check_gradient_numerical(D=3096)"]
+    [d3096] = result["separate_runs"]
+    assert d3096["not_runnable"]["exception"] == "OutOfMemoryError"
+    assert d3096["lines"] == []
+
+
+def test_out_of_memory_elsewhere_is_still_a_failure(tmp_path):
+    result = wheels.run_upstream_test(fake_upstream(tmp_path, oom={1025}))
+    assert result["ok"] is False
+    assert "separate_runs" not in result

@@ -113,6 +113,18 @@ ACCEPTED_UPSTREAM_FAILURE = {
     "models_use": "256 / 8 heads = 32 channels per head (Mask2Former, OneFormer, MaskDINO)",
     "decided": "2026-12-11, ADR-0009",
 }
+# Decided on 2026-12-11 (ADR-0009). Checks of ops/test.py that cannot run on a 95 GiB GPU. gradcheck
+# builds dense float64 Jacobians: at D=3096 each one for the value input is 185760 x 12384 values,
+# 17.14 GiB, and the check needs about 103 GiB in all. A check listed here counts as not runnable,
+# not as passed, and only when it stops with this exception and reports nothing else.
+NOT_RUNNABLE_UPSTREAM_CHECKS = {
+    "check_gradient_numerical(D=3096)": {
+        "exception": "OutOfMemoryError",
+        "reason": "gradcheck needs dense float64 Jacobians of 17.14 GiB each, about 103 GiB in all",
+        "same_kernels_as": "check_gradient_numerical(D=1025), which passed",
+        "decided": "2026-12-11, ADR-0009",
+    },
+}
 # Runs one gradient check with test.py's own function (test.py stops at its first failure).
 RUN_ONE_UPSTREAM_CHECK = (
     "import importlib.util; "
@@ -421,6 +433,17 @@ def _names(run: dict[str, Any]) -> list[str]:
     return [line.split(" ", 2)[2].split(":")[0] for line in run["lines"]]
 
 
+def _out_of_memory(run: dict[str, Any], exception: str) -> bool:
+    """The check stopped with a CUDA out-of-memory error before reporting anything."""
+    return (
+        run["returncode"] != 0
+        and not run["lines"]
+        and not run["cuda_errors"]
+        and str(run["exception"]).endswith(exception)
+        and "CUDA out of memory" in run["stderr_tail"]
+    )
+
+
 def _clean(run: dict[str, Any]) -> bool:
     return (
         run["returncode"] == 0
@@ -433,8 +456,8 @@ def run_upstream_test(msda_ops: Path, timeout: int = 3600) -> dict[str, Any]:
     """Run Mask2Former's own ``ops/test.py``; passes when all its checks pass.
 
     The one accepted exception is ``ACCEPTED_UPSTREAM_FAILURE``: test.py passes every check
-    before it, fails there with exactly that CUDA error, and every check after it passes when
-    run on its own.
+    before it, fails there with exactly that CUDA error, and every check after it, run on its
+    own, either passes or is in ``NOT_RUNNABLE_UPSTREAM_CHECKS`` and runs out of GPU memory.
     """
     run = _upstream_run(msda_ops, [sys.executable, "test.py"], timeout)
     if _clean(run) and _names(run) == list(UPSTREAM_CHECKS):
@@ -457,12 +480,19 @@ def run_upstream_test(msda_ops: Path, timeout: int = 3600) -> dict[str, Any]:
             msda_ops, [sys.executable, "-c", RUN_ONE_UPSTREAM_CHECK.format(channels=channels)], timeout
         )
         one["ok"] = _clean(one) and _names(one) == [check]
+        known = NOT_RUNNABLE_UPSTREAM_CHECKS.get(check)
+        if not one["ok"] and known is not None and _out_of_memory(one, known["exception"]):
+            one["not_runnable"] = known
+            one["ok"] = True
         separate.append(one)
     return {
         **run,
         "ok": all(one["ok"] for one in separate),
         "accepted_failure": accepted,
         "separate_runs": separate,
+        "not_runnable": [
+            UPSTREAM_CHECKS[stop + 1 + i] for i, one in enumerate(separate) if "not_runnable" in one
+        ],
     }
 
 
