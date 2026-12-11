@@ -9,10 +9,15 @@ from cropweed_kd.runtime.tasks import Context, Step, Task, TaskError
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def no_token(monkeypatch):
     """Never ask the HF API who owns a token, whatever is cached on this machine."""
     monkeypatch.setattr(tasks, "_whoami", lambda: None)
+
+
+@pytest.fixture
+def token_of_someone(monkeypatch):
+    monkeypatch.setattr(tasks, "_whoami", lambda: "someone")
 
 
 @pytest.fixture
@@ -122,7 +127,7 @@ def test_keeps_going_when_steps_are_independent(tmp_path, monkeypatch, no_token,
     assert info["ok"] is False
 
 
-def test_pushes_the_run_folder_and_copies_the_report(tmp_path, monkeypatch, no_push):
+def test_pushes_the_run_folder_and_copies_the_report(tmp_path, monkeypatch, no_push, token_of_someone):
     fake_task(monkeypatch, lambda c: [Step("only", ["--version"])])
     copy = tmp_path / "out" / "report.json"
     info = tasks.run_task("fake", tmp_path / "work", hf_user="someone", report=copy)
@@ -175,3 +180,14 @@ def test_build_wheels_keeps_the_build_logs(tmp_path):
     kept = tasks._keep(tasks._build_wheels_keep(ctx(tmp_path)), run_dir)
     assert kept == ["logs"]
     assert (run_dir / "logs" / "detectron2.log").is_file()
+
+
+def test_stops_before_running_without_a_valid_token(tmp_path, monkeypatch, no_push, capsys):
+    ran = []
+    fake_task(monkeypatch, lambda c: ran.append(1) or [Step("only", ["--version"])])
+    report = tmp_path / "r.json"
+    code = tasks.main(["fake", "--work", str(tmp_path), "--hf-user", "someone", "--report", str(report)])
+    assert code == 1
+    assert ran == [] and no_push == []
+    assert "no valid HF token" in json.loads(report.read_text())["error"]
+    assert "no valid HF token" in capsys.readouterr().err

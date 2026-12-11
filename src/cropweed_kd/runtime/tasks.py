@@ -278,9 +278,16 @@ def run_task(
     """Run one task and return its combined report (also written to the run folder)."""
     task = TASKS[name]
     started = time.time()
-    user = resolve_hf_user(hf_user)
+    token_owner = _whoami()
+    user = hf_user or token_owner
     if task.needs_hf and not user:
         raise TaskError(f"task {name} needs an HF account: give --hf-user or set HF_TOKEN")
+    if user and push and token_owner is None:
+        # Fail before a long run whose results could not be uploaded anyway.
+        raise TaskError(
+            f"no valid HF token, so nothing could be uploaded to {user}/{RESULTS_REPO}: "
+            "set HF_TOKEN (on molab: the notebook's Secrets, then restart the notebook) or pass --no-push"
+        )
     root = find_repo_root()
     if install_extras and task.extras and root is None:
         raise TaskError("--install-extras needs an editable install: pip install -e <repo>")
