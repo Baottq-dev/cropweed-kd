@@ -7,12 +7,14 @@ from cropweed_kd.runtime import tasks
 from cropweed_kd.runtime.tasks import Context, Step, Task, TaskError
 
 ROOT = Path(__file__).resolve().parents[1]
+WRITABLE = tasks._writable
 
 
 @pytest.fixture(autouse=True)
 def no_token(monkeypatch):
-    """Never ask the HF API who owns a token, whatever is cached on this machine."""
+    """Never ask the HF API who owns a token or what it may do, whatever is cached on this machine."""
     monkeypatch.setattr(tasks, "_whoami", lambda: None)
+    monkeypatch.setattr(tasks, "_writable", lambda repo, repo_type="dataset": True)
 
 
 @pytest.fixture
@@ -29,6 +31,18 @@ def no_push(monkeypatch):
         return {"ok": True, "repo": repo, "path": path_in_repo}
 
     monkeypatch.setattr(tasks, "push_run", fake_push)
+    return calls
+
+
+@pytest.fixture
+def weight_pushes(monkeypatch):
+    calls = []
+
+    def fake_push_files(files, repo, path_in_repo):
+        calls.append(([f.name for f in files], repo, path_in_repo))
+        return {"ok": True, "repo": repo, "path": path_in_repo, "files": [f.name for f in files]}
+
+    monkeypatch.setattr(tasks, "push_files", fake_push_files)
     return calls
 
 
@@ -114,7 +128,20 @@ def test_mask2former_seed_task_trains_one_seed_and_keeps_only_results(tmp_path, 
     assert "--schedule" not in args and "--max-iter" not in args  # the PhenoBench schedule, untouched
     assert c.run_dir not in Path(args[args.index("--out") + 1]).parents
     kept = {p.name for p in task.keep(c)}
-    assert kept == {"summary.json", "per_image.parquet", "metrics.json", "log.txt", "config.yaml"}
+    assert kept == {
+        "summary.json",
+        "per_image.parquet",
+        "metrics.json",
+        "log.txt",
+        "config.yaml",
+        "weights.json",
+        "predictions_val.zip",
+        "submission_test.zip",
+    }
+    assert task.weights is not None
+    weights = task.weights(c)
+    assert {p.name for p in weights} == {"model_best_fp32.pth", "weights.json", "config.yaml"}
+    assert all(c.run_dir not in p.parents for p in weights)  # never copied into the results folder
 
 
 def test_mask2former_command_line_accepts_the_task_arguments(tmp_path, monkeypatch):
@@ -252,3 +279,115 @@ def test_stops_before_running_without_a_valid_token(tmp_path, monkeypatch, no_pu
     assert ran == [] and no_push == []
     assert "no valid HF token" in json.loads(report.read_text())["error"]
     assert "no valid HF token" in capsys.readouterr().err
+
+
+def weights_task(monkeypatch, write=True, fail=False):
+    def steps(c):
+        if write:
+            (c.work / "model.pth").write_bytes(b"w")
+        return [Step("only", ["no-such-command" if fail else "--version"])]
+
+    def weights(c):
+        (c.work / "config.yaml").write_text("always there")
+        return [c.work / "model.pth", c.work / "absent.json", c.work / "config.yaml"]
+
+    task = Task("fake", "test task", steps, weights=weights)
+    monkeypatch.setitem(tasks.TASKS, "fake", task)
+
+
+def test_uploads_the_weights_to_the_ckpt_repo(
+    tmp_path, monkeypatch, no_push, weight_pushes, token_of_someone
+):
+    weights_task(monkeypatch)
+    info = tasks.run_task("fake", tmp_path, hf_user="someone")
+    assert info["ok"] is True
+    assert weight_pushes == [
+        (["model.pth", "config.yaml"], "someone/cropweed-kd-ckpt", f"fake/{info['run']}")
+    ]
+    assert info["weights"]["ok"] is True
+    [(run_dir, _, _)] = no_push
+    assert (
+        json.loads((run_dir / "report.json").read_text())["weights"]["ok"] is True
+    )  # in the uploaded report
+
+
+def test_weights_of_a_failed_run_are_still_uploaded(
+    tmp_path, monkeypatch, no_push, weight_pushes, token_of_someone
+):
+    weights_task(monkeypatch, fail=True)
+    info = tasks.run_task("fake", tmp_path, hf_user="someone")
+    assert info["ok"] is False
+    assert [names for names, _, _ in weight_pushes] == [["model.pth", "config.yaml"]]
+
+
+def test_nothing_goes_to_the_ckpt_repo_without_the_weight_file(
+    tmp_path, monkeypatch, no_push, weight_pushes, token_of_someone
+):
+    weights_task(monkeypatch, write=False, fail=True)
+    info = tasks.run_task("fake", tmp_path, hf_user="someone")
+    assert info["ok"] is False and weight_pushes == []
+    assert info["weights"]["ok"] is False and "model.pth" in info["weights"]["error"]
+
+
+def test_a_failed_weights_upload_fails_the_task(tmp_path, monkeypatch, no_push, token_of_someone):
+    monkeypatch.setattr(
+        tasks, "push_files", lambda files, repo, path: {"ok": False, "repo": repo, "error": "quota"}
+    )
+    weights_task(monkeypatch)
+    info = tasks.run_task("fake", tmp_path, hf_user="someone")
+    assert info["ok"] is False
+    assert any("WEIGHTS NOT UPLOADED" in n for n in info["notes"])
+
+
+def test_weights_stay_local_without_push(tmp_path, monkeypatch, no_push, weight_pushes):
+    weights_task(monkeypatch)
+    info = tasks.run_task("fake", tmp_path, hf_user="someone", push=False)
+    assert info["ok"] is True and weight_pushes == []
+    assert "weights" not in info
+    assert any("weights not uploaded: they stay in" in n for n in info["notes"])
+
+
+def test_stops_before_running_when_the_token_cannot_write_the_ckpt_repo(
+    tmp_path, monkeypatch, no_push, weight_pushes, token_of_someone, capsys
+):
+    monkeypatch.setattr(tasks, "_writable", lambda repo, repo_type="dataset": not repo.endswith("-ckpt"))
+    weights_task(monkeypatch)
+    report = tmp_path / "r.json"
+    code = tasks.main(["fake", "--work", str(tmp_path), "--hf-user", "someone", "--report", str(report)])
+    assert code == 1
+    assert not (tmp_path / "model.pth").exists()  # nothing ran
+    assert no_push == [] and weight_pushes == []
+    assert "someone/cropweed-kd-ckpt" in json.loads(report.read_text())["error"]
+
+
+def fine_grained(*scoped):
+    return {
+        "auth": {
+            "accessToken": {"role": "fineGrained", "fineGrained": {"global": [], "scoped": list(scoped)}}
+        }
+    }
+
+
+def scope(kind, name, *permissions):
+    return {"entity": {"type": kind, "name": name}, "permissions": list(permissions)}
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (fine_grained(scope("dataset", "u/cropweed-kd-ckpt", "repo.content.read", "repo.write")), True),
+        (fine_grained(scope("dataset", "u/cropweed-kd-ckpt", "repo.content.read")), False),
+        (fine_grained(scope("dataset", "u/cropweed-kd-results", "repo.write")), False),
+        (fine_grained(scope("model", "u/cropweed-kd-ckpt", "repo.write")), False),
+        (fine_grained(scope("user", "u", "repo.write")), True),
+        (fine_grained(scope("user", "u")), False),
+        ({"auth": {"accessToken": {"role": "write"}}}, True),
+        ({"auth": {"accessToken": {"role": "read"}}}, False),
+        ({"auth": {}}, None),
+    ],
+)
+def test_reads_write_access_from_the_token_scope(monkeypatch, answer, expected):
+    import huggingface_hub
+
+    monkeypatch.setattr(huggingface_hub, "whoami", lambda: answer)
+    assert WRITABLE("u/cropweed-kd-ckpt") is expected

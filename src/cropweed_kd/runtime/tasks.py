@@ -8,7 +8,9 @@ into ``<work>/runs/<task>/<UTC time>/``:
 - ``report.json``, which combines them with the commit, package versions and timings,
 
 then uploads that folder to the dataset repo ``<hf-user>/cropweed-kd-results`` under
-``<task>/<UTC time>/``. Without an HF account the run still happens and nothing is uploaded.
+``<task>/<UTC time>/``. A task that trains a model also uploads its fp32 weights to
+``<hf-user>/cropweed-kd-ckpt`` under the same path. Without an HF account the run still happens
+and nothing is uploaded.
 
 Launchers such as the molab notebook only install the package and call this command, so a new
 job is added here and the launcher does not change.
@@ -40,6 +42,7 @@ from cropweed_kd.runtime.pyenv import InstallError, find_repo_root, pip_install
 
 DATA_REPO = "cropweed-kd-data"
 RESULTS_REPO = "cropweed-kd-results"
+CKPT_REPO = "cropweed-kd-ckpt"
 REPORT = "report.json"
 LOG = "task.log"
 VERSIONS_OF = ("cropweed-kd", "torch", "torchvision")
@@ -91,6 +94,9 @@ class Task:
     stop_on_failure: bool = True
     keep: Callable[[Context], list[Path]] = field(default=_no_files)
     """Files or folders copied into the run folder at the end, whatever the outcome."""
+    weights: Callable[[Context], list[Path]] | None = None
+    """Files uploaded to ``<hf-user>/cropweed-kd-ckpt`` at the end, whatever the outcome. The first
+    is the weight file: without it nothing is uploaded; the others go with it if they exist."""
 
 
 # ---------------------------------------------------------------- the tasks
@@ -190,10 +196,28 @@ def _mask2former_seed(seed: int) -> Callable[[Context], list[Step]]:
     return steps
 
 
+MASK2FORMER_KEEP = (
+    "summary.json",
+    "per_image.parquet",
+    "metrics.json",
+    "log.txt",
+    "config.yaml",
+    "weights.json",
+    "predictions_val.zip",  # val predictions of the best checkpoint
+    "submission_test.zip",  # the Codabench submission of the best checkpoint
+)
+
+
 def _mask2former_keep(ctx: Context) -> list[Path]:
-    # Results and logs; checkpoints, labels and prediction PNGs stay on the local disk.
+    # Results, logs and prediction archives; checkpoints and labels stay on the local disk.
     out = _mask2former_run_dir(ctx)
-    return [out / f for f in ("summary.json", "per_image.parquet", "metrics.json", "log.txt", "config.yaml")]
+    return [out / f for f in MASK2FORMER_KEEP]
+
+
+def _mask2former_weights(ctx: Context) -> list[Path]:
+    # The best checkpoint in fp32, its sha256 and the config that builds the model.
+    out = _mask2former_run_dir(ctx)
+    return [out / f for f in ("model_best_fp32.pth", "weights.json", "config.yaml")]
 
 
 def _mask2former_probe_keep(ctx: Context) -> list[Path]:
@@ -238,12 +262,13 @@ TASKS: dict[str, Task] = {
             Task(
                 f"mask2former_r50_seed{seed}",
                 f"Mask2Former R50 at 1 mm/px, seed {seed}: the authors' recipe with the PhenoBench "
-                "schedule (25,000 iterations at batch 16, about 8 h); best checkpoint scored on val "
-                "and checked against the devkit",
+                "schedule (25,000 iterations at batch 16, about 8 h); the best checkpoint on val is "
+                "scored against the devkit, predicts the test split for Codabench and is kept in fp32",
                 _mask2former_seed(seed),
                 extras=("eval", "d2"),
                 needs_hf=True,
                 keep=_mask2former_keep,
+                weights=_mask2former_weights,
             )
             for seed in MASK2FORMER_SEEDS
         ),
@@ -267,6 +292,33 @@ def _whoami() -> str | None:
 
 def resolve_hf_user(explicit: str | None) -> str | None:
     return explicit or _whoami()
+
+
+def _writable(repo: str, repo_type: str = "dataset") -> bool | None:
+    """Whether the HF token may write to ``repo``; None when its scope cannot be read."""
+    try:
+        from huggingface_hub import whoami
+
+        token = whoami().get("auth", {}).get("accessToken", {})
+    except Exception:
+        return None
+    role = token.get("role")
+    if role in ("write", "admin"):
+        return True
+    if role == "read":
+        return False
+    if role != "fineGrained":
+        return None
+    owner = repo.split("/")[0]
+    for scope in (token.get("fineGrained") or {}).get("scoped", []):
+        entity = scope.get("entity", {})
+        if "repo.write" not in scope.get("permissions", []):
+            continue
+        if (entity.get("type") == repo_type and entity.get("name") == repo) or (
+            entity.get("type") in ("user", "org") and entity.get("name") == owner
+        ):
+            return True
+    return False
 
 
 def _versions() -> dict[str, str | None]:
@@ -347,6 +399,27 @@ def push_run(run_dir: Path, repo: str, path_in_repo: str) -> dict[str, Any]:
     return {"ok": True, "repo": repo, "path": path_in_repo}
 
 
+def push_files(files: list[Path], repo: str, path_in_repo: str) -> dict[str, Any]:
+    """Upload ``files`` in one commit to ``<path_in_repo>/<name>``; a failure is reported, not raised."""
+    names = [f.name for f in files]
+    try:
+        from huggingface_hub import CommitOperationAdd, HfApi
+
+        ops = [
+            CommitOperationAdd(path_in_repo=f"{path_in_repo}/{f.name}", path_or_fileobj=str(f)) for f in files
+        ]
+        HfApi().create_commit(repo_id=repo, repo_type="dataset", operations=ops, commit_message=path_in_repo)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "repo": repo,
+            "path": path_in_repo,
+            "files": names,
+            "error": f"{type(exc).__name__}: {exc}"[-2000:],
+        }
+    return {"ok": True, "repo": repo, "path": path_in_repo, "files": names}
+
+
 def _write(info: dict[str, Any], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(info, indent=2, default=str) + "\n", encoding="utf-8")
@@ -373,6 +446,15 @@ def run_task(
             f"no valid HF token, so nothing could be uploaded to {user}/{RESULTS_REPO}: "
             "set HF_TOKEN (on molab: the notebook's Secrets, then restart the notebook) or pass --no-push"
         )
+    if user and push and token_owner is not None:
+        # Same reason: an 8-hour run whose weights cannot be uploaded is lost when the session ends.
+        repos = [f"{user}/{RESULTS_REPO}"] + ([f"{user}/{CKPT_REPO}"] if task.weights else [])
+        denied = [r for r in repos if _writable(r) is False]
+        if denied:
+            raise TaskError(
+                f"the HF token cannot write to {', '.join(denied)}: give it write access "
+                "(fine-grained token: Repositories permissions) or pass --no-push"
+            )
     root = find_repo_root()
     if install_extras and task.extras and root is None:
         raise TaskError("--install-extras needs an editable install: pip install -e <repo>")
@@ -445,6 +527,20 @@ def run_task(
 
         info["kept"] = _keep(task.keep(ctx), run_dir)
         info["ok"] = not failed
+        if task.weights:
+            listed = task.weights(ctx)
+            files = [p for p in listed if p.is_file()] if listed and listed[0].is_file() else []
+            if not files:
+                info["weights"] = {"ok": False, "error": f"no weight file {listed[0] if listed else ''}"}
+            elif not (push and user):
+                notes.append(f"weights not uploaded: they stay in {files[0].parent}")
+            else:
+                say(f"uploading {', '.join(p.name for p in files)} to {user}/{CKPT_REPO}")
+                info["weights"] = push_files(files, f"{user}/{CKPT_REPO}", f"{name}/{run_name}")
+                say(f"weights upload: {info['weights']}")
+                if not info["weights"]["ok"]:
+                    info["ok"] = False
+                    notes.append(f"WEIGHTS NOT UPLOADED: download {files[0].parent} before the session ends")
         info["seconds"] = round(time.time() - started, 1)
         say(f"{name} done in {info['seconds']} s, ok={info['ok']}")
 
