@@ -396,18 +396,21 @@ def predict_images(cfg: Any, trainer_cls: Any, model: Any, dataset: str, export_
 def export_weights(model: Any, path: Path) -> dict[str, Any]:
     """Save the model's weights as a detectron2 checkpoint ``{"model": state_dict}``.
 
-    Every floating-point tensor must be fp32: training autocasts but keeps fp32 weights, and a
-    teacher or a later evaluation loads exactly what was evaluated here.
+    Every floating-point tensor must be fp32 (training autocasts but keeps fp32 weights), so a
+    teacher or a later evaluation loads exactly what was evaluated here. Otherwise nothing is
+    written.
     """
     import torch
 
     from cropweed_kd.runtime.wheels import sha256_file
 
     state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+    not_fp32 = sorted(k for k, v in state.items() if v.is_floating_point() and v.dtype != torch.float32)
+    if not_fp32:
+        raise ValueError(f"{len(not_fp32)} floating-point tensors are not fp32, e.g. {not_fp32[:5]}")
     dtypes: dict[str, int] = {}
     for tensor in state.values():
         dtypes[str(tensor.dtype)] = dtypes.get(str(tensor.dtype), 0) + 1
-    not_fp32 = sorted(k for k, v in state.items() if v.is_floating_point() and v.dtype != torch.float32)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     torch.save({"model": state}, tmp)
@@ -420,8 +423,7 @@ def export_weights(model: Any, path: Path) -> dict[str, Any]:
         "tensors": len(state),
         "parameters": sum(p.numel() for p in model.parameters()),
         "dtypes": dtypes,
-        "all_floating_fp32": not not_fp32,
-        "not_fp32": not_fp32[:20],
+        "all_floating_fp32": True,
     }
 
 

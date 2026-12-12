@@ -116,3 +116,23 @@ def test_submodule_is_pinned_to_the_commit_the_wheels_were_built_from():
         pytest.skip("not a git checkout")
     assert pinned_in_repo(REPO_ROOT) == MASK2FORMER.commit
     assert (REPO_ROOT / ".gitmodules").read_text().count(SUBMODULE.as_posix()) >= 1
+
+
+def test_weights_are_saved_in_fp32_or_not_at_all(tmp_path):
+    torch = pytest.importorskip("torch")
+    from cropweed_kd.frameworks.detectron2 import mask2former as m2f
+    from cropweed_kd.runtime.wheels import sha256_file
+
+    model = torch.nn.Sequential(torch.nn.Linear(3, 2), torch.nn.BatchNorm1d(2))
+    info = m2f.export_weights(model, tmp_path / "w.pth")
+    assert info["all_floating_fp32"]
+    assert info["dtypes"] == {"torch.float32": 6, "torch.int64": 1}  # BatchNorm counts its batches
+    assert info["sha256"] == sha256_file(tmp_path / "w.pth")
+    loaded = torch.load(tmp_path / "w.pth", weights_only=True)  # plain tensors: loads without pickle code
+    assert set(loaded) == {"model"}
+    assert all(torch.equal(loaded["model"][k], v) for k, v in model.state_dict().items())
+
+    model.half()
+    with pytest.raises(ValueError, match="not fp32"):
+        m2f.export_weights(model, tmp_path / "half.pth")
+    assert not (tmp_path / "half.pth").exists()
