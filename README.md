@@ -129,7 +129,11 @@ cropweed-kd mask2former train --data <work>/data/phenobench --out <thư mục> -
 - **`train`** ghi các file sau vào thư mục chạy:
   - `summary.json`: cấu hình, sha256 của nhãn và của trọng số khởi đầu, augmentation đã dùng, precision, từng lần chấm, checkpoint tốt nhất, so sánh với bộ chấm chính thức;
   - `per_image.parquet`, `metrics.json`, `log.txt`, `config.yaml`;
-  - hai checkpoint (chỉ trên đĩa cục bộ).
+  - `predictions_val.zip`: dự đoán của checkpoint tốt nhất trên val, để phân tích sau mà không phải chạy lại model;
+  - `submission_test.zip`: dự đoán của checkpoint tốt nhất trên tập test ẩn, đúng định dạng nộp Codabench (thư mục `semantics/` và `plant_instances/`), đã qua `phenobench.tools.validator` chính thức;
+  - `model_best_fp32.pth` và `weights.json`: trọng số fp32 của checkpoint tốt nhất (định dạng detectron2) cùng sha256. Mọi tensor số thực đều được kiểm là fp32;
+  - hai checkpoint đầy đủ (chỉ trên đĩa cục bộ).
+- **Thứ tự sau khi train:** lưu trọng số trước, rồi chấm val, rồi dự đoán test. Mỗi phần chạy độc lập: một phần lỗi thì lỗi được ghi vào `summary.json`, các phần khác vẫn chạy. Lượt chỉ tính là đạt khi cả ba phần đều qua.
 - **Quỹ thời gian:** lượt tự dừng nếu dự báo vượt `--budget-hours` (mặc định 10,5).
 
 Test của adapter (`pytest -m detectron2`) chạy được trên laptop không có GPU. Cách làm: trỏ `CROPWEED_KD_DETECTRON2_SRC` tới một bản checkout detectron2 ở commit đã ghim, rồi cài extra `d2`.
@@ -144,7 +148,7 @@ Một việc là một chuỗi lệnh cố định, kèm các gói phụ nó c�
 | `build_wheels` | Build detectron2 và MSDeformAttn, kiểm tra, đẩy lên `<hf-user>/cropweed-kd-data` |
 | `check_wheels` | Tải wheel từ `<hf-user>/cropweed-kd-data`, kiểm sha256, cài, kiểm tra |
 | `mask2former_probe` | Cài wheel, tải PhenoBench, chạy `mask2former probe`. Checkpoint ở lại đĩa của máy, chỉ đẩy log và báo cáo |
-| `mask2former_r50_seed0`, `_seed1`, `_seed2` | Mask2Former R50 ở 1 mm/px, công thức gốc với lịch của PhenoBench, mỗi việc một seed. Mỗi seed khoảng 8 giờ, vừa một session. Đẩy `summary.json`, `per_image.parquet` và log |
+| `mask2former_r50_seed0`, `_seed1`, `_seed2` | Mask2Former R50 ở 1 mm/px, công thức gốc với lịch của PhenoBench, mỗi việc một seed. Mỗi seed khoảng 8 giờ, vừa một session. Đẩy kết quả, log, `predictions_val.zip` và `submission_test.zip` lên `cropweed-kd-results`; trọng số fp32 lên `cropweed-kd-ckpt` |
 
 ```bash
 cropweed-kd task build_wheels --work /data/work --hf-user <hf-user> --install-extras
@@ -157,6 +161,8 @@ Mỗi lần chạy tạo một thư mục `<work>/runs/<việc>/<giờ UTC>/`, g
 - `report.json`, gộp tất cả, kèm commit, phiên bản gói và thời gian.
 
 Thư mục này được đẩy lên dataset `<hf-user>/cropweed-kd-results`, tại `<việc>/<giờ UTC>/`, kể cả khi việc lỗi. Không có tài khoản HF thì việc vẫn chạy, chỉ không đẩy gì. `--install-extras` cài các gói phụ của việc vào môi trường đang chạy, và chỉ dùng được khi đã cài bằng `pip install -e`.
+
+Việc có train model còn đẩy trọng số lên dataset `<hf-user>/cropweed-kd-ckpt`, cùng đường dẫn `<việc>/<giờ UTC>/`, kể cả khi một bước sau train lỗi. Đẩy trọng số không được thì việc bị tính là lỗi, và báo cáo ghi thư mục cần tải về trước khi session tắt. Trước khi chạy, lệnh đọc quyền của token HF. Token không được ghi vào `cropweed-kd-results` hoặc `cropweed-kd-ckpt` thì lệnh dừng ngay, không chạy lượt dài vô ích.
 
 ## Trên molab
 
