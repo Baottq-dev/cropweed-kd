@@ -4,14 +4,15 @@ Runs where detectron2, the Mask2Former submodule, panopticapi and the devkit are
 molab after ``cropweed-kd wheels install``, or on a laptop with CROPWEED_KD_DETECTRON2_SRC (see
 ``conftest.py``). The model is the recipe's R50 Mask2Former from random weights on 128x128 tiles,
 so the scores mean nothing; what is checked is the plumbing: the authors' trainer runs with the
-PhenoBench loader and evaluator, the best checkpoint is scored, and the scores agree with the
-devkit.
+PhenoBench loader and evaluator, the best checkpoint is scored, the scores agree with the devkit,
+its test predictions pass the official submission validator, and its weights are saved in fp32.
 """
 
 from __future__ import annotations
 
 import os
 import sys
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -35,7 +36,7 @@ TINY = [
 ]  # fmt: skip
 
 
-def write_tiles(root: Path, split: str, n: int, rng: np.random.Generator) -> None:
+def write_tiles(root: Path, split: str, n: int, rng: np.random.Generator, labels: bool = True) -> None:
     yy, xx = np.mgrid[:SIZE, :SIZE]
     for k in range(n):
         name = f"{split}_{k:02d}.png"
@@ -57,6 +58,8 @@ def write_tiles(root: Path, split: str, n: int, rng: np.random.Generator) -> Non
         out = root / split / schema.IMAGES / name
         out.parent.mkdir(parents=True, exist_ok=True)
         Image.fromarray(image).save(out)
+        if not labels:  # the hidden test split
+            continue
         write_png(root / split / schema.SEMANTICS / name, sem)
         write_png(root / split / schema.PLANT_INSTANCES / name, inst)
         write_png(root / split / schema.PLANT_VISIBILITY / name, vis)
@@ -68,6 +71,7 @@ def tiny_phenobench(tmp_path: Path) -> Path:
     root = tmp_path / "phenobench"
     write_tiles(root, "train", 6, rng)
     write_tiles(root, "val", 3, rng)
+    write_tiles(root, "test", 2, rng, labels=False)
     return root
 
 
@@ -101,6 +105,35 @@ def test_train_keeps_best_and_last_and_scores_like_the_devkit(tiny_phenobench, t
         assert (out / name).exists(), name
     assert not list(out.glob("model_0*.pth"))  # no periodic checkpoints
     assert len(list((out / "predictions" / "val_best" / schema.SEMANTICS).glob("*.png"))) == 3
+    assert "errors" not in summary, summary.get("errors")
+    assert m2f.train_ok(summary)
+
+    # The Codabench submission: every test image in both folders, accepted by the official validator.
+    assert summary["data"][m2f.TEST] == {"split": "test", "images": 2, "labels": None}
+    assert summary["submission"]["images"] == 2
+    assert summary["submission"]["validator"]["ok"], summary["submission"]["validator"]
+    with zipfile.ZipFile(out / m2f.SUBMISSION_ZIP) as archive:
+        assert sorted(archive.namelist()) == sorted(
+            [f"{folder}/" for folder in ("semantics", "plant_instances")]
+            + [f"{folder}/test_{k:02d}.png" for folder in ("semantics", "plant_instances") for k in range(2)]
+        )
+    with zipfile.ZipFile(out / m2f.VAL_PREDICTIONS_ZIP) as archive:
+        assert len([n for n in archive.namelist() if n.endswith(".png")]) == 6
+
+    # The fp32 weights reproduce the val scores of the checkpoint they come from.
+    info = summary["weights_out"]
+    assert info["all_floating_fp32"] and info["checkpoint"] == "model_best.pth"
+    assert (out / m2f.WEIGHTS_FILE).stat().st_size == info["bytes"]
+    assert (out / m2f.WEIGHTS_INFO).exists()
+    source = m2f.mask2former_dir()
+    cfg = m2f.build_cfg(settings(tiny_phenobench, out, max_iter=14, eval_period=7), source)
+    trainer_cls = m2f.make_trainer(m2f.load_train_net(source), tiny_phenobench)
+    model = m2f.load_model(cfg, trainer_cls, out / m2f.WEIGHTS_FILE)
+    again, _ = m2f.evaluate_val(cfg, trainer_cls, model, tiny_phenobench, tmp_path / "again")
+    first = summary["val_best"]["metrics"]
+    assert {k: again[k] for k in first if k != "eval_seconds"} == {
+        k: v for k, v in first.items() if k != "eval_seconds"
+    }
 
 
 def test_probe_reports_determinism_speed_and_agreement(tiny_phenobench, tmp_path):

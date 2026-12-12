@@ -25,6 +25,15 @@ sets, and why:
 Everything else (LSJ scale range and crop, AdamW with backbone multiplier 0.1, weight decay,
 full-model gradient clipping, warm-up, AMP fp16, queries, losses, inference thresholds) is the
 recipe as published. Evaluation runs in true fp32 (ADR-0008).
+
+After training, the best checkpoint (by PQ+ on val) gives everything a run leaves behind:
+
+- ``summary.json`` and ``per_image.parquet``: its val scores, checked against the devkit;
+- ``predictions_val.zip``: its val predictions, for analyses that need no model;
+- ``submission_test.zip``: its predictions on the hidden test split in the Codabench layout,
+  passed by the official ``phenobench.tools.validator``;
+- ``model_best_fp32.pth`` with ``weights.json``: its fp32 weights (detectron2 format,
+  ``{"model": state_dict}``) and their sha256.
 """
 
 from __future__ import annotations
@@ -48,7 +57,13 @@ from cropweed_kd.frameworks.detectron2.upstream import R50_PANOPTIC_CONFIG, load
 
 TRAIN = "phenobench_train_panoptic"
 VAL = "phenobench_val_panoptic"
+TEST = "phenobench_test_images"  # the hidden test split: images only
 METRIC = "phenobench/pq_plus"
+
+SUBMISSION_ZIP = "submission_test.zip"
+VAL_PREDICTIONS_ZIP = "predictions_val.zip"
+WEIGHTS_FILE = "model_best_fp32.pth"
+WEIGHTS_INFO = "weights.json"
 
 # Length of the official PhenoBench baseline (PRBonn/phenobench-baselines,
 # leaf_instance_segmentation/mask2former/configs/Base-PhenorobPlants-PanopticSegmentation.yaml,
@@ -93,10 +108,26 @@ def eval_period_for(max_iter: int) -> int:
 # ---------------------------------------------------------------- data
 
 
-def register_datasets(gt_root: Path, prepared: Path, splits: dict[str, str]) -> dict[str, Any]:
-    """Write the panoptic labels and register ``{dataset name: split}`` with detectron2."""
+def _register(name: str, dicts: list[dict[str, Any]], gt_root: Path, split: str) -> None:
     from detectron2.data import DatasetCatalog, MetadataCatalog
 
+    if name in DatasetCatalog.list():
+        DatasetCatalog.remove(name)
+        MetadataCatalog.remove(name)
+    DatasetCatalog.register(name, lambda: dicts)
+    MetadataCatalog.get(name).set(
+        thing_classes=list(convert.CLASS_NAMES),
+        stuff_classes=list(convert.CLASS_NAMES),
+        thing_dataset_id_to_contiguous_id={c: c for c in convert.THING_CLASSES},
+        stuff_dataset_id_to_contiguous_id={c: c for c in range(len(convert.CLASS_NAMES))},
+        ignore_label=255,
+        gt_root=str(gt_root),
+        split=split,
+    )
+
+
+def register_datasets(gt_root: Path, prepared: Path, splits: dict[str, str]) -> dict[str, Any]:
+    """Write the panoptic labels and register ``{dataset name: split}`` with detectron2."""
     info: dict[str, Any] = {}
     for name, split in splits.items():
         start = time.monotonic()
@@ -107,20 +138,25 @@ def register_datasets(gt_root: Path, prepared: Path, splits: dict[str, str]) -> 
             "labels_sha256": convert.labels_digest(dicts),
             "seconds": round(time.monotonic() - start, 1),
         }
-        if name in DatasetCatalog.list():
-            DatasetCatalog.remove(name)
-            MetadataCatalog.remove(name)
-        DatasetCatalog.register(name, lambda dicts=dicts: dicts)
-        MetadataCatalog.get(name).set(
-            thing_classes=list(convert.CLASS_NAMES),
-            stuff_classes=list(convert.CLASS_NAMES),
-            thing_dataset_id_to_contiguous_id={c: c for c in convert.THING_CLASSES},
-            stuff_dataset_id_to_contiguous_id={c: c for c in range(len(convert.CLASS_NAMES))},
-            ignore_label=255,
-            gt_root=str(gt_root),
-            split=split,
-        )
+        _register(name, dicts, gt_root, split)
     return info
+
+
+def register_images(gt_root: Path, split: str, name: str) -> dict[str, Any]:
+    """Register the images of a split without labels (every file of ``<split>/images``)."""
+    from PIL import Image
+
+    folder = gt_root / split / schema.IMAGES
+    files = sorted(p for p in folder.iterdir() if p.is_file()) if folder.is_dir() else []
+    if not files:
+        raise FileNotFoundError(f"no images in {folder}")
+    dicts = []
+    for path in files:
+        with Image.open(path) as image:
+            width, height = image.size
+        dicts.append({"file_name": str(path), "image_id": path.stem, "height": height, "width": width})
+    _register(name, dicts, gt_root, split)
+    return {"split": split, "images": len(dicts), "labels": None}
 
 
 def subset_root(gt_root: Path, split: str, names: list[str], dest: Path) -> Path:
@@ -269,7 +305,7 @@ def make_trainer(train_net: Any, gt_root: Path, budget_hours: float | None = Non
 # ---------------------------------------------------------------- one run
 
 
-def _setup(settings: Settings) -> tuple[Any, Any, Path, dict[str, Any]]:
+def _setup(settings: Settings, with_test: bool = False) -> tuple[Any, Any, Path, dict[str, Any]]:
     from detectron2.engine import default_setup
     from detectron2.utils.logger import setup_logger
 
@@ -278,6 +314,8 @@ def _setup(settings: Settings) -> tuple[Any, Any, Path, dict[str, Any]]:
     settings.out_dir.mkdir(parents=True, exist_ok=True)
     prepared = settings.out_dir / "labels"
     data = register_datasets(settings.data_root, prepared, {TRAIN: "train", VAL: "val"})
+    if with_test:  # before training, so a missing test split stops the run at once
+        data[TEST] = register_images(settings.data_root, "test", TEST)
     cfg = build_cfg(settings, source)
     default_setup(cfg, argparse.Namespace(config_file="", eval_only=False, opts=settings.opts))
     setup_logger(output=cfg.OUTPUT_DIR, name="mask2former")
@@ -324,24 +362,73 @@ def _eval_history(out_dir: Path, max_iter: int) -> list[dict[str, Any]]:
     return rows
 
 
-def evaluate_checkpoint(
-    cfg: Any, trainer_cls: Any, weights: Path, gt_root: Path, export_dir: Path
-) -> tuple[dict[str, float], list[dict[str, Any]]]:
-    """Score one checkpoint on val in fp32, writing the prediction PNGs."""
+def load_model(cfg: Any, trainer_cls: Any, weights: Path) -> Any:
     from detectron2.checkpoint import DetectionCheckpointer
-
-    from cropweed_kd.frameworks.detectron2.evaluator import KEY, PhenoBenchEvaluator
 
     model = trainer_cls.build_model(cfg)
     DetectionCheckpointer(model).load(str(weights))
+    return model
+
+
+def evaluate_val(
+    cfg: Any, trainer_cls: Any, model: Any, gt_root: Path, export_dir: Path
+) -> tuple[dict[str, float], list[dict[str, Any]]]:
+    """Score a model on val in fp32, writing the prediction PNGs."""
+    from cropweed_kd.frameworks.detectron2.evaluator import KEY, PhenoBenchEvaluator
+
     evaluator = PhenoBenchEvaluator(gt_root, "val", export_dir=export_dir)
     results = trainer_cls.test(cfg, model, [evaluator])
     return results[KEY], evaluator.metrics.rows()
 
 
+def predict_images(cfg: Any, trainer_cls: Any, model: Any, dataset: str, export_dir: Path) -> dict[str, Any]:
+    """Predict every image of ``dataset`` in fp32 and write the PNGs; nothing is scored."""
+    from cropweed_kd.frameworks.detectron2.evaluator import EXPORT_KEY, PredictionWriter
+
+    c = cfg.clone()
+    c.defrost()
+    c.DATASETS.TEST = (dataset,)
+    c.freeze()
+    results = trainer_cls.test(c, model, [PredictionWriter(export_dir)])[EXPORT_KEY]
+    return {"images": int(results["images"]), "seconds": round(results["seconds"], 1)}
+
+
+def export_weights(model: Any, path: Path) -> dict[str, Any]:
+    """Save the model's weights as a detectron2 checkpoint ``{"model": state_dict}``.
+
+    Every floating-point tensor must be fp32: training autocasts but keeps fp32 weights, and a
+    teacher or a later evaluation loads exactly what was evaluated here.
+    """
+    import torch
+
+    from cropweed_kd.runtime.wheels import sha256_file
+
+    state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+    dtypes: dict[str, int] = {}
+    for tensor in state.values():
+        dtypes[str(tensor.dtype)] = dtypes.get(str(tensor.dtype), 0) + 1
+    not_fp32 = sorted(k for k, v in state.items() if v.is_floating_point() and v.dtype != torch.float32)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    torch.save({"model": state}, tmp)
+    os.replace(tmp, path)
+    return {
+        "file": path.name,
+        "format": 'detectron2 checkpoint {"model": state_dict}',
+        "bytes": path.stat().st_size,
+        "sha256": sha256_file(path),
+        "tensors": len(state),
+        "parameters": sum(p.numel() for p in model.parameters()),
+        "dtypes": dtypes,
+        "all_floating_fp32": not not_fp32,
+        "not_fp32": not_fp32[:20],
+    }
+
+
 def train(settings: Settings) -> dict[str, Any]:
     import torch
 
+    from cropweed_kd.eval import submission
     from cropweed_kd.eval.official import compare, run_official
     from cropweed_kd.eval.panoptic import write_per_image
     from cropweed_kd.runtime import run_info
@@ -349,7 +436,7 @@ def train(settings: Settings) -> dict[str, Any]:
     from cropweed_kd.train.time_budget import BudgetExceeded
 
     started = time.monotonic()
-    cfg, train_net, source, data = _setup(settings)
+    cfg, train_net, source, data = _setup(settings, with_test=True)
     trainer_cls = make_trainer(train_net, settings.data_root, settings.budget_hours)
     summary: dict[str, Any] = {
         "model": "mask2former_r50",
@@ -392,22 +479,72 @@ def train(settings: Settings) -> dict[str, Any]:
         summary["max_memory_gib"] = round(torch.cuda.max_memory_allocated() / 2**30, 2)
 
     if summary["status"] == "finished" and summary["evaluations"]:
-        best_weights = settings.out_dir / "model_best.pth"
+        out = settings.out_dir
         best = max(summary["evaluations"], key=lambda r: r["pq_plus"])
         summary["best"] = {"steps": best["steps"], "iteration": best["iteration"], "pq_plus": best["pq_plus"]}
-        export = settings.out_dir / "predictions" / "val_best"
-        metrics, rows = evaluate_checkpoint(cfg, trainer_cls, best_weights, settings.data_root, export)
-        write_per_image(settings.out_dir / "per_image.parquet", rows)
-        official = run_official(settings.data_root, "val", export, plants=True, leaves=False)
-        summary["val_best"] = {
-            "metrics": metrics,
-            "official": official,
-            "agreement": compare(metrics, official),
-        }
         summary["last"] = summary["evaluations"][-1]
+        model = load_model(cfg, trainer_cls, out / "model_best.pth")
+
+        def weights() -> None:
+            # First: with the weights saved, everything below can be redone without training.
+            summary["weights_out"] = export_weights(model, out / WEIGHTS_FILE) | {
+                "checkpoint": "model_best.pth",
+                "best": summary["best"],
+                "config": "config.yaml",
+                "model": summary["model"],
+                "mask2former_commit": summary["recipe"]["mask2former_commit"],
+            }
+            _write_json(out / WEIGHTS_INFO, summary["weights_out"])
+
+        def val() -> None:
+            # Scores checked against the devkit, and the predictions kept.
+            val_dir = out / "predictions" / "val_best"
+            metrics, rows = evaluate_val(cfg, trainer_cls, model, settings.data_root, val_dir)
+            write_per_image(out / "per_image.parquet", rows)
+            official = run_official(settings.data_root, "val", val_dir, plants=True, leaves=False)
+            summary["val_best"] = {
+                "metrics": metrics,
+                "official": official,
+                "agreement": compare(metrics, official),
+            }
+            names = [Path(d["file_name"]).name for d in _dataset(VAL)]
+            summary["val_predictions"] = submission.write_zip(val_dir, out / VAL_PREDICTIONS_ZIP, names)
+
+        def test() -> None:
+            # The Codabench submission, checked by the official validator.
+            test_dir = out / "predictions" / "test_best"
+            predicted = predict_images(cfg, trainer_cls, model, TEST, test_dir)
+            names = [Path(d["file_name"]).name for d in _dataset(TEST)]
+            summary["submission"] = predicted | submission.write_zip(test_dir, out / SUBMISSION_ZIP, names)
+            summary["submission"]["validator"] = submission.validate(out / SUBMISSION_ZIP, settings.data_root)
+
+        # Each part runs whatever happens to the others, so one failure loses nothing else.
+        for part, run in (("weights", weights), ("val", val), ("test", test)):
+            try:
+                run()
+            except Exception as exc:
+                logging.getLogger(__name__).exception("after training: %s failed", part)
+                summary.setdefault("errors", {})[part] = f"{type(exc).__name__}: {exc}"[-2000:]
     summary["seconds"] = round(time.monotonic() - started, 1)
     _write_json(settings.out_dir / "summary.json", summary)
     return summary
+
+
+def _dataset(name: str) -> list[dict[str, Any]]:
+    from detectron2.data import DatasetCatalog
+
+    return list(DatasetCatalog.get(name))
+
+
+def train_ok(summary: dict[str, Any]) -> bool:
+    """A run counts only if it finished, matches the devkit, and left a valid submission and fp32 weights."""
+    return bool(
+        summary.get("status") == "finished"
+        and not summary.get("errors")
+        and summary.get("val_best", {}).get("agreement", {}).get("ok", False)
+        and summary.get("submission", {}).get("validator", {}).get("ok", False)
+        and summary.get("weights_out", {}).get("all_floating_fp32", False)
+    )
 
 
 # ---------------------------------------------------------------- probe
@@ -572,7 +709,10 @@ def _common(parser: argparse.ArgumentParser) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cropweed-kd mask2former", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    p_train = sub.add_parser("train", help="one training run, then the best checkpoint scored on val")
+    p_train = sub.add_parser(
+        "train",
+        help="one training run; the best checkpoint is scored on val, predicts test and is saved in fp32",
+    )
     _common(p_train)
     p_train.add_argument(
         "--schedule", type=float, default=1.0, help="multiple of the PhenoBench schedule (default 1)"
@@ -600,9 +740,7 @@ def main(argv: list[str] | None = None) -> int:
         settings.max_iter = args.max_iter
         settings.budget_hours = args.budget_hours
         report = train(settings)
-        ok = report["status"] == "finished" and report.get("val_best", {}).get("agreement", {}).get(
-            "ok", False
-        )
+        ok = train_ok(report)
     else:
         report = probe(settings, args.iters, args.eval_images)
         ok = report["ok"]

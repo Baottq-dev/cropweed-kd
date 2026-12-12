@@ -1,9 +1,11 @@
-"""A detectron2 ``DatasetEvaluator`` that scores Mask2Former's panoptic output on PhenoBench.
+"""detectron2 ``DatasetEvaluator``s for Mask2Former's panoptic output on PhenoBench.
 
-It converts each prediction to the PhenoBench maps (``convert.from_panoptic``), optionally
-writes them as the PNGs ``phenobench-eval`` reads, and feeds ``eval.panoptic``, whose numbers
-are identical to the devkit's. The metric maps stay on the model's device; the float steps of
-the metric run on the CPU exactly as in the devkit.
+``PhenoBenchEvaluator`` converts each prediction to the PhenoBench maps
+(``convert.from_panoptic``), optionally writes them as the PNGs ``phenobench-eval`` reads, and
+feeds ``eval.panoptic``, whose numbers are identical to the devkit's. The metric maps stay on the
+model's device; the float steps of the metric run on the CPU exactly as in the devkit.
+
+``PredictionWriter`` only writes the PNGs, for images without labels (the hidden test split).
 """
 
 from __future__ import annotations
@@ -21,6 +23,37 @@ from cropweed_kd.frameworks.detectron2.convert import from_panoptic
 from cropweed_kd.utils.io import write_png
 
 KEY = "phenobench"
+EXPORT_KEY = "phenobench_export"
+
+
+def _maps(output: dict[str, Any]) -> tuple[Any, Any]:
+    """The PhenoBench semantics and plant instances (uint16 numpy) of one panoptic output."""
+    segment_ids, segments = output["panoptic_seg"]
+    return from_panoptic(segment_ids.cpu().numpy(), segments)
+
+
+class PredictionWriter(DatasetEvaluator):
+    """Write ``<export_dir>/semantics/<name>`` and ``plant_instances/<name>``; score nothing."""
+
+    def __init__(self, export_dir: Path) -> None:
+        self.export_dir = Path(export_dir)
+        self.names: list[str] = []
+        self._started = time.monotonic()
+
+    def reset(self) -> None:
+        self.names = []
+        self._started = time.monotonic()
+
+    def process(self, inputs: list[dict[str, Any]], outputs: list[dict[str, Any]]) -> None:
+        for inp, out in zip(inputs, outputs, strict=True):
+            name = Path(inp["file_name"]).name
+            semantics, instances = _maps(out)
+            write_png(self.export_dir / schema.SEMANTICS / name, semantics)
+            write_png(self.export_dir / schema.PLANT_INSTANCES / name, instances)
+            self.names.append(name)
+
+    def evaluate(self) -> dict[str, dict[str, float]]:
+        return {EXPORT_KEY: {"images": float(len(self.names)), "seconds": time.monotonic() - self._started}}
 
 
 class PhenoBenchEvaluator(DatasetEvaluator):
@@ -38,9 +71,8 @@ class PhenoBenchEvaluator(DatasetEvaluator):
     def process(self, inputs: list[dict[str, Any]], outputs: list[dict[str, Any]]) -> None:
         for inp, out in zip(inputs, outputs, strict=True):
             name = Path(inp["file_name"]).name
-            segment_ids, segments = out["panoptic_seg"]
-            device = segment_ids.device
-            semantics, instances = from_panoptic(segment_ids.cpu().numpy(), segments)
+            device = out["panoptic_seg"][0].device
+            semantics, instances = _maps(out)
             if self.export_dir is not None:
                 write_png(self.export_dir / schema.SEMANTICS / name, semantics)
                 write_png(self.export_dir / schema.PLANT_INSTANCES / name, instances)
